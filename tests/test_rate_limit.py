@@ -1,3 +1,4 @@
+import ssl
 import sys
 import unittest
 from pathlib import Path
@@ -79,7 +80,60 @@ class CallWithRateLimitTest(unittest.TestCase):
             self.assertEqual((call.calls, sleeps), (1, []))
 
 
+class NetworkErrorTest(unittest.TestCase):
+    def test_transient_errors_retry_with_reconnect(self):
+        for error in (ssl.SSLEOFError(8, "EOF occurred in violation of protocol"),
+                      ConnectionResetError(54, "Connection reset by peer"),
+                      TimeoutError("timed out")):
+            call = FakeCall(error, "ok")
+            sleeps, resets = [], []
+            with self.assertLogs("rate_limit", "WARNING") as logs:
+                result = call_with_rate_limit(call, "Sheets", sleep=sleeps.append,
+                                              reset_connections=lambda: resets.append(1))
+            self.assertEqual((result, sleeps, len(resets)), ("ok", [2], 1))
+            self.assertIn("Sheets API connection failed", logs.output[0])
+
+    def test_network_retries_back_off_then_give_up(self):
+        call = FakeCall(*[ssl.SSLEOFError()] * (rate_limit.NETWORK_RETRIES + 1))
+        sleeps = []
+        with self.assertLogs("rate_limit", "WARNING"), self.assertRaises(ssl.SSLEOFError):
+            call_with_rate_limit(call, "Sheets", sleep=sleeps.append)
+        self.assertEqual(sleeps, [2, 4, 8, 16])
+
+    def test_programming_errors_are_not_retried(self):
+        call = FakeCall(ValueError("bug"))
+        with self.assertRaises(ValueError):
+            call_with_rate_limit(call, "Sheets", sleep=lambda s: None)
+        self.assertEqual(call.calls, 1)
+
+
+class StaleConnectionHttp:
+    """Stands in for httplib2.Http: first request dies like a stale keep-alive socket."""
+
+    def __init__(self):
+        self.connections = {"https:sheets.googleapis.com": mock.MagicMock()}
+        self.pooled_conn = self.connections["https:sheets.googleapis.com"]
+        self.calls = 0
+
+    def request(self, uri, method="GET", body=None, headers=None, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol (_ssl.c:2437)")
+        return httplib2.Response({"status": "200"}), b'{"updatedRows": 1}'
+
+
 class RequestBuilderTest(unittest.TestCase):
+    def test_stale_connection_is_closed_and_request_retried(self):
+        http = StaleConnectionHttp()
+        service = build("sheets", "v4", http=http, requestBuilder=RateLimitedHttpRequest)
+        with mock.patch.object(rate_limit.time, "sleep"), self.assertLogs("rate_limit", "WARNING") as logs:
+            result = service.spreadsheets().values().batchUpdate(spreadsheetId="dummy", body={"data": []}).execute()
+        self.assertEqual(result, {"updatedRows": 1})
+        self.assertEqual(http.calls, 2)
+        http.pooled_conn.close.assert_called_once()
+        self.assertEqual(http.connections, {})
+        self.assertIn("SSLEOFError", logs.output[0])
+
     def test_real_client_waits_out_429(self):
         http = HttpMockSequence([
             ({"status": "429", "retry-after": "3"}, RATE_LIMIT_BODY),
