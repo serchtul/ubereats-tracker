@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 STATUS_COMPLETED = "Completed"
@@ -16,3 +16,24 @@ class Order:
     order_id: str
     message_id: str
     status: str = STATUS_COMPLETED
+    breakdown: "Breakdown" = field(default_factory=lambda: Breakdown())
+
+
+@dataclass
+class Breakdown:
+    """Price details found in the email. None means the email didn't say.
+
+    Savings and the payment split are in nearly every receipt. The itemized
+    lines (subtotal, fees, tip, discounts) appear only in the rare email that
+    includes them; the full breakdown otherwise lives in Uber's PDF.
+    """
+    savings: float | None = None        # "Uber One savings" / "Ahorraste $X"
+    paid_card: float | None = None
+    paid_uber_money: float | None = None
+    paid_uber_credits: float | None = None  # negative when a refund went back as credits
+    subtotal: float | None = None
+    service_fee: float | None = None
+    delivery_fee: float | None = None
+    tip: float | None = None
+    other_fees: float | None = None     # e.g. "Monto extra"
+    discounts: float | None = None      # membership / promo lines, negative

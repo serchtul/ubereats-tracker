@@ -15,9 +15,14 @@ from config import (
     COL_ORDER_ID,
     COL_MESSAGE_ID,
     COL_STATUS,
+    COL_SAVINGS,
+    BREAKDOWN_COLUMNS,
 )
 
 logger = logging.getLogger(__name__)
+
+_LAST_COL = chr(ord("A") + len(TRANSACTION_HEADERS) - 1)  # e.g. "Q"
+_SUMMARY_LAST_COL = chr(ord("A") + len(SUMMARY_HEADERS) - 1)
 
 
 class SheetsClient:
@@ -72,7 +77,7 @@ class SheetsClient:
         """Return (order_id_to_row_index, message_id_set, all_rows)."""
         result = self._sheets_api.values().get(
             spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_TRANSACTIONS}'!A:G",
+            range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
         ).execute()
         all_rows = result.get("values", [])
 
@@ -119,12 +124,15 @@ class SheetsClient:
             order.order_id,
             order.message_id,
             order.status,
+        ] + [
+            "" if (value := getattr(order.breakdown, name)) is None else value
+            for _, name in BREAKDOWN_COLUMNS
         ]
 
     def _append_row(self, order: Order) -> None:
         self._sheets_api.values().append(
             spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_TRANSACTIONS}'!A:G",
+            range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body={"values": [self._order_to_row(order)]},
@@ -135,7 +143,7 @@ class SheetsClient:
         sheet_row = row_index + 1
         self._sheets_api.values().update(
             spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_TRANSACTIONS}'!A{sheet_row}:G{sheet_row}",
+            range=f"'{SHEET_TRANSACTIONS}'!A{sheet_row}:{_LAST_COL}{sheet_row}",
             valueInputOption="USER_ENTERED",
             body={"values": [self._order_to_row(order)]},
         ).execute()
@@ -147,7 +155,7 @@ class SheetsClient:
     def rebuild_monthly_summary(self) -> None:
         result = self._sheets_api.values().get(
             spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_TRANSACTIONS}'!A:G",
+            range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
         ).execute()
         all_rows = result.get("values", [])
 
@@ -156,7 +164,7 @@ class SheetsClient:
         # Clear existing summary data (keep headers)
         self._sheets_api.values().clear(
             spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_SUMMARY}'!A2:E",
+            range=f"'{SHEET_SUMMARY}'!A2:{_SUMMARY_LAST_COL}",
         ).execute()
 
         if summary_rows:
@@ -171,12 +179,12 @@ class SheetsClient:
 
 
 def summarize_transactions(rows: list[list]) -> list[list]:
-    """Aggregate transaction rows into [year, month, currency, total, count].
+    """Aggregate transaction rows into [year, month, currency, total, count, savings].
 
     Canceled orders are excluded. Rows written before the Status column
     existed have no status and count as completed.
     """
-    aggregates: dict[tuple, list] = defaultdict(lambda: [0.0, 0])
+    aggregates: dict[tuple, list] = defaultdict(lambda: [0.0, 0, 0.0])
 
     for row in rows:
         if len(row) < 4:
@@ -196,8 +204,12 @@ def summarize_transactions(rows: list[list]) -> list[list]:
         key = (year, month, currency)
         aggregates[key][0] += amount
         aggregates[key][1] += 1
+        try:
+            aggregates[key][2] += float(row[COL_SAVINGS])
+        except (ValueError, IndexError):
+            pass  # no savings recorded for this order
 
     return [
-        [year, month, currency, round(total, 2), count]
-        for (year, month, currency), (total, count) in sorted(aggregates.items())
+        [year, month, currency, round(total, 2), count, round(savings, 2)]
+        for (year, month, currency), (total, count, savings) in sorted(aggregates.items())
     ]

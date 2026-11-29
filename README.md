@@ -79,11 +79,19 @@ The tool creates two tabs in your spreadsheet:
 - **Adjusted**: Uber changed the price after the fact (refund / partial refund). `Amount` is the new total.
 - **Canceled**: the order was canceled. `Amount` is 0 and the order is left out of the Monthly Summary.
 
+After `Status` come the price-detail columns. A blank cell means the email didn't include that detail:
+
+| Column | Filled |
+|--------|--------|
+| Savings | Nearly always ("Uber One savings" / "Ahorraste $X") |
+| Paid Card / Paid Uber Money / Paid Uber Credits | Nearly always. Card and credits amounts are summed per kind; a refund paid back as credits shows as a negative `Paid Uber Credits` |
+| Subtotal / Service Fee / Delivery Fee / Tip / Other Fees / Discounts | Rarely. Most Uber Eats emails show only the total; the itemized breakdown is in the PDF linked from the email, which this tool does not download |
+
 ### Monthly Summary
 
-| Year | Month | Currency | Total Amount | Order Count |
-|------|-------|----------|--------------|-------------|
-| 2026 | 03 | MXN | 1842.75 | 9 |
+| Year | Month | Currency | Total Amount | Order Count | Total Savings |
+|------|-------|----------|--------------|-------------|---------------|
+| 2026 | 03 | MXN | 1842.75 | 9 | 215.40 |
 
 ---
 

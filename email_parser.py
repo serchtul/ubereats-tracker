@@ -4,7 +4,7 @@ from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from bs4 import BeautifulSoup
-from models import Order, STATUS_COMPLETED, STATUS_ADJUSTED, STATUS_CANCELED
+from models import Order, Breakdown, STATUS_COMPLETED, STATUS_ADJUSTED, STATUS_CANCELED
 from config import DEFAULT_CURRENCY
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,55 @@ _RE_ORDER_LINK = re.compile(r"ubereats\.com/orders/([0-9a-f]{8}-[0-9a-f]{4}-[0-9
 
 # Order date printed at the top of receipts: "Jan 10, 2026 1:15 PM" or "Jan 10, 2026 , 1:15 PM"
 _RE_ORDER_DATE = re.compile(r"\b([A-Z][a-z]{2} \d{1,2}, \d{4})\s*,?\s*(\d{1,2}:\d{2} [AP]M)\b")
+
+# Spanish receipts: "05/02/2026 1:24 p.m." (day first) or "10 de marzo de 2025" (no time)
+_RE_ORDER_DATE_ES = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\s*,?\s*(\d{1,2}):(\d{2}) ([ap])\.\s?m\.", re.IGNORECASE)
+_MONTHS_ES = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7,
+    "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12,
+}
+# The older layout glues the date to the total ("$250.0010 de marzo"), so the day may follow cents.
+_RE_DATE_ES_LONG = re.compile(
+    r"(?:(?<=\.\d\d)|\b)(\d{1,2}) de (" + "|".join(_MONTHS_ES) + r") de (\d{4})\b", re.IGNORECASE
+)
+
+# Breakdown ----------------------------------------------------------------
+_AMT = r"(-?)\s*(?:MX\$|US\$|CA\$|\$|€|£)\s*([\d,]+\.\d{2})"
+
+_RE_SAVINGS = [
+    re.compile(_AMT + r"\s+(?:Uber One savings|Se aplicaron ahorros)", re.IGNORECASE),
+    re.compile(r"Ahorraste\s+" + _AMT, re.IGNORECASE),
+    re.compile(r"You saved\s+" + _AMT, re.IGNORECASE),  # English older layout (unverified)
+]
+
+# Itemized lines: label immediately followed by its amount.
+_IVA = r"(?:\s*\((?:IVA incluido|incl\. tax)\))?\s*"
+_LINE_ITEMS = {
+    "subtotal": [r"Subtotal"],
+    "service_fee": [r"Cuota de servicio", r"Tarifa de servicio", r"Service Fee"],
+    "delivery_fee": [r"Costo de envío", r"Tarifa de entrega", r"Delivery Fee"],
+    "tip": [r"Propina", r"Tip"],
+    "other_fees": [r"Monto extra", r"Small Order Fee", r"Cargo por pedido pequeño"],
+}
+_LINE_ITEM_RES = {
+    name: re.compile(r"\b(?:" + "|".join(labels) + r")" + _IVA + _AMT, re.IGNORECASE)
+    for name, labels in _LINE_ITEMS.items()
+}
+_RE_DISCOUNT = re.compile(
+    r"(?:Ahorros en la entrega por ser miembro|Beneficio de la membresía|Promoción|Promotion|"
+    r"Membership Benefit|Membership Savings)" + r"\s*(-)\s*(?:MX\$|US\$|\$)\s*([\d,]+\.\d{2})",
+    re.IGNORECASE,
+)
+
+# Payments section: starts at "Payments"/"Pagos", ends at the next block.
+_RE_PAYMENTS_SECTION = re.compile(
+    r"\b(?:Payments|Pagos)\b(.*?)(?=Want to switch|¿Quieres cambiar|Contact the restaurant|Contacta al restaurante|"
+    r"Cambia el método|Order Details|Detalles del pedido|\bxid|$)",
+    re.IGNORECASE,
+)
+_RE_PAYMENT_METHOD = re.compile(
+    r"Uber Money|Uber Cash|Uber Credits|Créditos de Uber|[A-Z][A-Za-z]*(?: [A-Z][A-Za-z]*)* ••••\d{4}"
+)
 
 # Status detection
 _RE_CANCELED = re.compile(
@@ -119,6 +168,7 @@ def _parse(email_data: dict) -> Order | None:
         order_id=order_id,
         message_id=message_id,
         status=status,
+        breakdown=Breakdown() if status == STATUS_CANCELED else extract_breakdown(flat),
     )
 
 
@@ -180,12 +230,78 @@ def _extract_order_id(flat: str, raw: str) -> str | None:
 
 def _extract_order_date(flat: str) -> datetime | None:
     m = _RE_ORDER_DATE.search(flat)
-    if not m:
-        return None
-    try:
-        return datetime.strptime(f"{m.group(1)} {m.group(2)}", "%b %d, %Y %I:%M %p")
-    except ValueError:
-        return None
+    if m:
+        try:
+            return datetime.strptime(f"{m.group(1)} {m.group(2)}", "%b %d, %Y %I:%M %p")
+        except ValueError:
+            pass
+
+    m = _RE_ORDER_DATE_ES.search(flat)
+    if m:
+        day, month, year, hour, minute, ampm = m.groups()
+        hour = int(hour) % 12 + (12 if ampm.lower() == "p" else 0)
+        try:
+            return datetime(int(year), int(month), int(day), hour, int(minute))
+        except ValueError:
+            pass
+
+    m = _RE_DATE_ES_LONG.search(flat)
+    if m:
+        try:
+            return datetime(int(m.group(3)), _MONTHS_ES[m.group(2).lower()], int(m.group(1)))
+        except ValueError:
+            pass
+    return None
+
+
+def _to_amount(sign: str, digits: str) -> float:
+    value = float(digits.replace(",", ""))
+    return -value if sign == "-" else value
+
+
+def extract_breakdown(flat: str) -> Breakdown:
+    b = Breakdown()
+
+    for pattern in _RE_SAVINGS:
+        m = pattern.search(flat)
+        if m:
+            b.savings = abs(_to_amount(*m.groups()))
+            break
+
+    for name, pattern in _LINE_ITEM_RES.items():
+        m = pattern.search(flat)
+        if m:
+            setattr(b, name, _to_amount(*m.groups()))
+
+    discounts = [_to_amount(*m.groups()) for m in _RE_DISCOUNT.finditer(flat)]
+    if discounts:
+        b.discounts = round(sum(discounts), 2)
+
+    section = _RE_PAYMENTS_SECTION.search(flat)
+    if section:
+        _parse_payments(section.group(1), b)
+    return b
+
+
+def _parse_payments(section: str, b: Breakdown) -> None:
+    """Sum payments by kind. Each method's amount is the first amount after its
+    name (a date may sit between them, depending on the layout)."""
+    methods = list(_RE_PAYMENT_METHOD.finditer(section))
+    for i, m in enumerate(methods):
+        end = methods[i + 1].start() if i + 1 < len(methods) else len(section)
+        amt = re.search(_AMT, section[m.end():end])
+        if not amt:
+            continue
+        value = _to_amount(*amt.groups())
+        name = m.group(0)
+        if "••••" in name:
+            field_name = "paid_card"
+        elif name in ("Uber Credits", "Créditos de Uber"):
+            field_name = "paid_uber_credits"
+        else:
+            field_name = "paid_uber_money"
+        current = getattr(b, field_name) or 0.0
+        setattr(b, field_name, round(current + value, 2))
 
 
 def _extract_currency(symbol: str | None, flat: str) -> str:

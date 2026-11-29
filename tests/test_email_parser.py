@@ -93,11 +93,71 @@ class CanceledTest(unittest.TestCase):
 class SummaryTest(unittest.TestCase):
     def test_excludes_canceled_and_counts_legacy_rows(self):
         rows = [
-            ["2026-01-10 13:15:00", "Café Prueba (Centro)", "15.5", "MXN", "a", "m1", "Adjusted"],
-            ["2026-01-11 20:00:00", "Taquería Ejemplo - Norte", "0", "MXN", "b", "m2", "Canceled"],
+            ["2026-01-10 13:15:00", "Café Prueba (Centro)", "15.5", "MXN", "a", "m1", "Adjusted", "12.34"],
+            ["2026-01-11 20:00:00", "Taquería Ejemplo - Norte", "0", "MXN", "b", "m2", "Canceled", "5"],
             ["2026-01-12 12:00:00", "Old row without status", "100", "MXN", "c", "m3"],
+            ["2026-01-13 12:00:00", "Row with blank savings", "50", "MXN", "d", "m4", "Completed", ""],
         ]
-        self.assertEqual(summarize_transactions(rows), [["2026", "01", "MXN", 115.5, 2]])
+        self.assertEqual(summarize_transactions(rows), [["2026", "01", "MXN", 165.5, 3, 12.34]])
+
+
+def es(name: str, message_id: str):
+    return load(name, "Tu pedido con Uber Eats del lunes por la tarde",
+                "Mon, 05 Feb 2026 19:55:00 +0000", message_id)
+
+
+class BreakdownTest(unittest.TestCase):
+    def test_tip_receipt_savings_and_card(self):
+        b = tip_receipt().breakdown
+        self.assertEqual(b.savings, 12.34)
+        self.assertEqual(b.paid_card, 200.00)
+        self.assertIsNone(b.paid_uber_money)
+        self.assertIsNone(b.tip)  # the "Tip" status label is not a tip amount
+        self.assertIsNone(b.subtotal)
+
+    def test_refund_goes_back_as_negative_credits(self):
+        b = refund_adjustment().breakdown
+        self.assertEqual(b.paid_card, 200.00)
+        self.assertEqual(b.paid_uber_credits, -184.50)
+        self.assertEqual(b.paid_card + b.paid_uber_credits, refund_adjustment().amount)
+
+    def test_canceled_has_empty_breakdown(self):
+        b = canceled().breakdown
+        self.assertTrue(all(v is None for v in vars(b).values()))
+
+    def test_spanish_current_layout(self):
+        o = es("receipt_es_current", "m-es1")
+        self.assertEqual(o.restaurant, "Fonda Ficticia (Sur)")
+        self.assertEqual(o.amount, 300.00)
+        self.assertEqual(o.date, datetime(2026, 2, 5, 13, 24))
+        self.assertEqual(o.breakdown.savings, 20.00)
+        self.assertEqual(o.breakdown.paid_uber_money, 300.00)
+        self.assertIsNone(o.breakdown.tip)  # "una propina." in prose is not a tip line
+
+    def test_spanish_itemized_layout(self):
+        o = es("receipt_es_itemized", "m-es2")
+        b = o.breakdown
+        self.assertEqual(o.amount, 250.00)
+        self.assertEqual(o.date, datetime(2025, 3, 10))
+        self.assertEqual(o.restaurant, "Antojitos Inventados y Algo Más WTC")
+        self.assertEqual(b.subtotal, 230.00)
+        self.assertEqual(b.service_fee, 15.00)
+        self.assertEqual(b.delivery_fee, 25.00)
+        self.assertEqual(b.other_fees, 5.00)
+        self.assertEqual(b.tip, 15.00)
+        self.assertEqual(b.discounts, -40.00)
+        self.assertEqual(b.savings, 40.00)
+        self.assertEqual(b.paid_card, 250.00)
+        items = b.subtotal + b.service_fee + b.delivery_fee + b.other_fees + b.tip + b.discounts
+        self.assertAlmostEqual(items, o.amount)
+
+    def test_spanish_split_payment(self):
+        o = es("receipt_es_split_payment", "m-es3")
+        self.assertEqual(o.amount, 180.00)
+        self.assertEqual(o.date, datetime(2025, 7, 25))
+        self.assertEqual(o.breakdown.paid_uber_money, 130.00)
+        self.assertEqual(o.breakdown.paid_uber_credits, 50.00)
+        self.assertIsNone(o.breakdown.paid_card)
 
 
 if __name__ == "__main__":
