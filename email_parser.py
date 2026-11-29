@@ -403,7 +403,9 @@ def link_by_thread(orders: list[Order], known: dict[str, set[str]] | None = None
             logger.info(f"Linked message {o.message_id} (no order ID) to order {order_id} via its Gmail thread")
             result.append(replace(o, order_id=order_id))
         elif not candidates and o.thread_id:
-            result.append(replace(o, order_id=thread_order_id(o)))
+            key = thread_order_id(o)
+            logger.info(f"No order ID in message {o.message_id} or its thread; identifying the order as {key}")
+            result.append(replace(o, order_id=key))
         else:
             reason = "several orders in its thread" if candidates else "no Gmail thread"
             logger.warning(f"No order ID for message {o.message_id} ({reason}); recording it as its own order")

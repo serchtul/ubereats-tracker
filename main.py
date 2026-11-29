@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Iterable
 from auth import get_credentials
 from gmail_client import fetch_uber_eats_emails
-from email_parser import parse_order, group_by_order_id, link_by_thread
+from email_parser import parse_order, group_by_order_id, has_order_id, link_by_thread
 from sheets_client import SheetsClient, known_message_ids, thread_order_ids
 from email_cache import EmailCache
 from rate_limit import rate_limit_listener
@@ -38,6 +38,12 @@ class BatchWriter:
     wins); across batches, the same rules are applied against the rows already
     written, which upsert_orders keeps current in existing_rows. A batch's emails
     are removed from the cache only after the batch is written.
+
+    Emails without an order ID are held back until the final write: they are
+    matched to their order through their Gmail thread, and Gmail lists newest
+    first, so an update often arrives a batch before the receipt that carries
+    the ID. Holding them until every email of the run has been seen avoids
+    writing the update as its own order.
     """
 
     def __init__(self, sheets: SheetsClient, existing_rows: list[list], cache: EmailCache, batch_size: int):
@@ -48,13 +54,21 @@ class BatchWriter:
         self.totals = Totals()
         self._ids: list[str] = []
         self._orders = []
+        self._held_ids: list[str] = []      # emails without an order ID, written at the end
+        self._held_orders = []
         self._writing = False
 
     def add(self, email: dict) -> None:
         self.totals.fetched += 1
-        self._ids.append(email["message_id"])
-        if (order := parse_order(email)) is not None:
+        order = parse_order(email)
+        if order is not None:
             self.totals.parsed += 1
+        if order is not None and not has_order_id(order.order_id):
+            self._held_ids.append(email["message_id"])
+            self._held_orders.append(order)
+            return
+        self._ids.append(email["message_id"])
+        if order is not None:
             self._orders.append(order)
         if len(self._ids) >= self.batch_size:
             self.flush("batch full")
@@ -64,26 +78,32 @@ class BatchWriter:
             logger.info(f"Gmail rate limited for {wait:.0f}s: writing the {len(self._ids)} pending emails meanwhile")
             self.flush("Gmail rate limit")
 
-    def flush(self, reason: str = "end of fetch") -> None:
-        if not self._ids or self._writing:
+    def flush(self, reason: str = "batch full", final: bool = False) -> None:
+        """Write the pending batch; the final write also includes the held-back emails."""
+        ids = self._ids + (self._held_ids if final else [])
+        orders = self._orders + (self._held_orders if final else [])
+        if not ids or self._writing:
             return
         self._writing = True
         try:
-            linked = link_by_thread(self._orders, thread_order_ids(self.existing_rows))
-            orders = group_by_order_id(linked)
-            added, updated, skipped = self.sheets.upsert_orders(orders, self.existing_rows)
-            self.cache.delete(self._ids)
+            linked = link_by_thread(orders, thread_order_ids(self.existing_rows))
+            added, updated, skipped = self.sheets.upsert_orders(group_by_order_id(linked), self.existing_rows)
+            self.cache.delete(ids)
         finally:
             self._writing = False
         self.totals.added += added
         self.totals.updated += updated
         self.totals.skipped += skipped
+        held = f", incl. {len(self._held_ids)} without an order ID" if final and self._held_ids else ""
         logger.info(
-            f"Wrote batch of {len(self._ids)} emails ({reason}): {added} added, {updated} updated, "
+            f"Wrote batch of {len(ids)} emails ({reason}{held}): {added} added, {updated} updated, "
             f"{skipped} skipped ({self.totals.fetched} emails processed so far)"
         )
         self._ids.clear()
         self._orders.clear()
+        if final:
+            self._held_ids.clear()
+            self._held_orders.clear()
 
 
 def process_in_batches(
@@ -98,7 +118,7 @@ def process_in_batches(
     with rate_limit_listener(writer.on_rate_limit):
         for email in emails:
             writer.add(email)
-        writer.flush()
+        writer.flush("end of fetch", final=True)
 
     totals = writer.totals
     logger.info(

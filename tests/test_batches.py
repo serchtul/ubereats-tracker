@@ -171,6 +171,42 @@ class ThreadLinkAcrossBatchesTest(unittest.TestCase):
         self.assertTrue(any("Linked message m-update" in line for line in logs.output))
 
 
+class UpdateBeforeReceiptTest(unittest.TestCase):
+    """Gmail lists newest first: the ID-less update is fetched a batch before its receipt."""
+
+    def fetched(self, name, message_id, date_header):
+        fixtures = Path(__file__).parent / "fixtures"
+        return {"message_id": message_id, "thread_id": "thread-1", "subject": "Tu pedido con Uber Eats",
+                "date_header": date_header, "body_html": (fixtures / f"{name}.html").read_text()}
+
+    def test_update_fetched_first_still_updates_the_receipt_row(self):
+        emails = [
+            self.fetched("update_es_no_xid", "m-update", "Fri, 14 Nov 2025 04:02:17 +0000"),
+            self.fetched("receipt_es_dotted_name", "m-receipt", "Fri, 14 Nov 2025 03:52:15 +0000"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, EmailCache(str(Path(tmp) / "c.sqlite3")) as cache:
+            rows = [HEADER]
+            with self.assertLogs(level="INFO") as logs:
+                main.process_in_batches(iter(emails), FakeSheets(), rows, cache, batch_size=1)
+
+        self.assertEqual(len(rows), 2)                                    # one order
+        self.assertEqual((rows[1][2], rows[1][4], rows[1][5]), ("270.0", "66666666-7777-5888-8999-aaaaaaaaaaaa", "m-update"))
+        self.assertEqual(rows[1][COL_REPLACED_IDS], "m-receipt")
+        self.assertTrue(any("Linked message m-update" in line for line in logs.output))
+
+    def test_held_emails_stay_cached_until_the_final_write(self):
+        emails = [
+            self.fetched("update_es_no_xid", "m-update", "Fri, 14 Nov 2025 04:02:17 +0000"),
+            self.fetched("receipt_es_dotted_name", "m-receipt", "Fri, 14 Nov 2025 03:52:15 +0000"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, EmailCache(str(Path(tmp) / "c.sqlite3")) as cache:
+            for e in emails:
+                cache.put(e)
+            with self.assertLogs(level="INFO"), self.assertRaises(ConnectionResetError):
+                main.process_in_batches(iter(emails), FakeSheets(fail_on_write=2), [HEADER], cache, batch_size=1)
+            self.assertEqual(cache.message_ids(), {"m-update"})   # receipt's batch written; update held
+
+
 class ThreadKeyAcrossBatchesTest(unittest.TestCase):
     """Real parsing: receipt, refund and tip receipt without IDs, one per batch."""
 
@@ -191,7 +227,7 @@ class ThreadKeyAcrossBatchesTest(unittest.TestCase):
         self.assertEqual((rows[1][2], rows[1][4], rows[1][5], rows[1][6]),
                          ("153.0", "THREAD-thread-x-202511281248", "m2", "Adjusted"))
         self.assertEqual(rows[1][COL_REPLACED_IDS], "m0,m1")
-        self.assertEqual((totals.added, totals.updated), (1, 2))
+        self.assertEqual((totals.added, totals.updated), (1, 0))   # all held for the final write
 
 
 if __name__ == "__main__":
