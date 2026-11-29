@@ -7,3 +7,4 @@ __pycache__/
 .DS_Store
 # Fetched email bodies awaiting processing
 email_cache.sqlite3*
+*.log

@@ -67,8 +67,9 @@ _RE_ORDER_LINK = re.compile(r"ubereats\.com/orders/([0-9a-f]{8}-[0-9a-f]{4}-[0-9
 # Order date printed at the top of receipts: "Jan 10, 2026 1:15 PM" or "Jan 10, 2026 , 1:15 PM"
 _RE_ORDER_DATE = re.compile(r"\b([A-Z][a-z]{2} \d{1,2}, \d{4})\s*,?\s*(\d{1,2}:\d{2} [AP]M)\b")
 
-# Spanish receipts: "05/02/2026 1:24 p.m." (day first) or "10 de marzo de 2025" (no time)
-_RE_ORDER_DATE_ES = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\s*,?\s*(\d{1,2}):(\d{2}) ([ap])\.\s?m\.", re.IGNORECASE)
+# Spanish receipts: "05/02/2026 1:24 p.m." / "23/11/2025 8:53 pm" (day first) or "10 de marzo de 2025" (no time)
+# The meridiem appears as "p.m.", "p. m." or "pm".
+_RE_ORDER_DATE_ES = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\s*,?\s*(\d{1,2}):(\d{2})\s*([ap])\.?\s?m\b\.?", re.IGNORECASE)
 _MONTHS_ES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7,
     "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12,
@@ -93,8 +94,9 @@ _LINE_ITEMS = {
     "subtotal": [r"Subtotal"],
     "service_fee": [r"Cuota de servicio", r"Tarifa de servicio", r"Service Fee"],
     "delivery_fee": [r"Costo de envío", r"Tarifa de entrega", r"Delivery Fee"],
-    "tip": [r"Propina", r"Tip"],
-    "other_fees": [r"Monto extra", r"Small Order Fee", r"Cargo por pedido pequeño"],
+    # "Monto extra" is the Spanish tip ("Gracias por el monto extra" on tip receipts)
+    "tip": [r"Monto extra", r"Propina", r"Tip"],
+    "other_fees": [r"Small Order Fee", r"Cargo por pedido pequeño"],
 }
 _LINE_ITEM_RES = {
     name: re.compile(r"\b(?:" + "|".join(labels) + r")" + _IVA + _AMT, re.IGNORECASE)

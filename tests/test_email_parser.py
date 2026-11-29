@@ -143,12 +143,12 @@ class BreakdownTest(unittest.TestCase):
         self.assertEqual(b.subtotal, 230.00)
         self.assertEqual(b.service_fee, 15.00)
         self.assertEqual(b.delivery_fee, 25.00)
-        self.assertEqual(b.other_fees, 5.00)
-        self.assertEqual(b.tip, 15.00)
+        self.assertIsNone(b.other_fees)
+        self.assertEqual(b.tip, 20.00)                  # "Monto extra" is the tip
         self.assertEqual(b.discounts, -40.00)
         self.assertEqual(b.savings, 40.00)
         self.assertEqual(b.paid_card, 250.00)
-        items = b.subtotal + b.service_fee + b.delivery_fee + b.other_fees + b.tip + b.discounts
+        items = b.subtotal + b.service_fee + b.delivery_fee + b.tip + b.discounts
         self.assertAlmostEqual(items, o.amount)
 
     def test_spanish_split_payment(self):
@@ -158,6 +158,16 @@ class BreakdownTest(unittest.TestCase):
         self.assertEqual(o.breakdown.paid_uber_money, 130.00)
         self.assertEqual(o.breakdown.paid_uber_credits, 50.00)
         self.assertIsNone(o.breakdown.paid_card)
+
+
+class SpanishTimeFormatsTest(unittest.TestCase):
+    def test_meridiem_variants(self):
+        from email_parser import _extract_order_date
+        for text in ("23/11/2025 8:53 pm", "23/11/2025 8:53 p.m.", "23/11/2025 , 8:53 p. m.", "23/11/2025 8:53 PM"):
+            self.assertEqual(_extract_order_date(text), datetime(2025, 11, 23, 20, 53), text)
+        self.assertEqual(_extract_order_date("21/11/2025 11:40 am"), datetime(2025, 11, 21, 11, 40))
+        self.assertEqual(_extract_order_date("21/11/2025 12:41 pm"), datetime(2025, 11, 21, 12, 41))
+        self.assertEqual(_extract_order_date("21/11/2025 12:05 am"), datetime(2025, 11, 21, 0, 5))
 
 
 class IsoCurrencyTest(unittest.TestCase):

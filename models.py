@@ -38,7 +38,7 @@ class Breakdown:
     service_fee: float | None = None
     delivery_fee: float | None = None
     tip: float | None = None
-    other_fees: float | None = None     # e.g. "Monto extra"
+    other_fees: float | None = None     # e.g. small order fee
     discounts: float | None = None      # membership / promo lines, negative
 
     def filled_from(self, older: "Breakdown") -> "Breakdown":
