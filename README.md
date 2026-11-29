@@ -54,6 +54,8 @@ The first run opens a browser window for Google OAuth authorization. After compl
 ```
 --spreadsheet-id   (required) Google Sheets spreadsheet ID
 --debug            Enable verbose debug logging
+--batch-size N     Write to the sheet every N fetched emails, or sooner if Gmail
+                   rate limits us (default 100)
 ```
 
 ### Using mise tasks
