@@ -171,5 +171,28 @@ class ThreadLinkAcrossBatchesTest(unittest.TestCase):
         self.assertTrue(any("Linked message m-update" in line for line in logs.output))
 
 
+class ThreadKeyAcrossBatchesTest(unittest.TestCase):
+    """Real parsing: receipt, refund and tip receipt without IDs, one per batch."""
+
+    def test_one_row_with_newest_total(self):
+        fixtures = Path(__file__).parent / "fixtures"
+        emails = [
+            {"message_id": f"m{i}", "thread_id": "thread-x", "subject": "Your Friday afternoon order with Uber Eats",
+             "date_header": f"Fri, 28 Nov 2025 19:{31 + i * 5}:00 +0000",
+             "body_html": (fixtures / f"{name}.html").read_text()}
+            for i, name in enumerate(("receipt_en_no_xid", "refund_en_no_xid", "tip_en_no_xid"))
+        ]
+        with tempfile.TemporaryDirectory() as tmp, EmailCache(str(Path(tmp) / "c.sqlite3")) as cache:
+            rows = [HEADER]
+            with self.assertLogs(level="INFO"):
+                totals = main.process_in_batches(iter(emails), FakeSheets(), rows, cache, batch_size=1)
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[1][2], rows[1][4], rows[1][5], rows[1][6]),
+                         ("153.0", "THREAD-thread-x-202511281248", "m2", "Adjusted"))
+        self.assertEqual(rows[1][COL_REPLACED_IDS], "m0,m1")
+        self.assertEqual((totals.added, totals.updated), (1, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

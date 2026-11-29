@@ -20,6 +20,7 @@ class Order:
     # Other emails for this order that this one superseded (older receipts/updates)
     replaced_message_ids: frozenset[str] = frozenset()
     thread_id: str = ""     # Gmail thread; links update emails that lack an order ID
+    date_from_body: bool = False  # order time printed in the email (vs. its receive time)
 
 
 @dataclass

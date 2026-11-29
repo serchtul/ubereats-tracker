@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 
 # Order ID used when an email has none (and no order could be found via its thread)
 FALLBACK_ORDER_ID_PREFIX = "MSG-"
+# Order ID made from the Gmail thread + order time, for layouts where none of an
+# order's emails carry an ID (late-2025 receipts, tip receipts and refunds)
+THREAD_ORDER_ID_PREFIX = "THREAD-"
 
 # All patterns run against "flat" text: the email body with every run of
 # whitespace collapsed to a single space, so table cells read as one line.
@@ -189,8 +192,10 @@ def _parse(email_data: dict) -> Order | None:
         logger.info(f"No order ID in message {message_id}; will try to link it to an order via its Gmail thread")
         order_id = FALLBACK_ORDER_ID_PREFIX + message_id
 
+    body_date = _extract_order_date(flat)
     return Order(
-        date=_extract_order_date(flat) or email_date,
+        date=body_date or email_date,
+        date_from_body=body_date is not None,
         email_date=email_date,
         restaurant=restaurant,
         amount=amount,
@@ -361,16 +366,26 @@ def _extract_currency(symbol: str | None, flat: str) -> str:
 
 
 def has_order_id(order_id: str) -> bool:
-    return bool(order_id) and not order_id.startswith(FALLBACK_ORDER_ID_PREFIX)
+    """True for an ID Uber put in the email (not one we made up)."""
+    return bool(order_id) and not order_id.startswith((FALLBACK_ORDER_ID_PREFIX, THREAD_ORDER_ID_PREFIX))
+
+
+def thread_order_id(order: Order) -> str:
+    """Thread + order time: every email for one order repeats the same order time
+    ("Nov 28, 2025 12:48 PM"), so two orders that share a thread still differ."""
+    key = THREAD_ORDER_ID_PREFIX + order.thread_id
+    return key + order.date.strftime("-%Y%m%d%H%M") if order.date_from_body else key
 
 
 def link_by_thread(orders: list[Order], known: dict[str, set[str]] | None = None) -> list[Order]:
-    """Give emails without an order ID the order ID of their Gmail thread.
+    """Find the order for emails without an order ID, through their Gmail thread.
 
-    Some update emails (e.g. "Actualizamos el recibo de ...") have no xid, but
-    Gmail threads them with the original receipt. known maps thread IDs to the
-    order IDs already recorded for them (from the sheet). Links only when the
-    thread has exactly one order ID; otherwise the email keeps its fallback ID.
+    - Some update emails (e.g. "Actualizamos el recibo de ...") have no xid, but
+      Gmail threads them with the original receipt, which does: take that ID.
+      known maps thread IDs to order IDs already recorded (from the sheet).
+    - In some layouts no email of the order has an ID at all; then the order is
+      identified by thread + order time (see thread_order_id).
+    - If the thread holds several order IDs, the email keeps its fallback ID.
     """
     by_thread: dict[str, set[str]] = {t: set(ids) for t, ids in (known or {}).items()}
     for o in orders:
@@ -387,8 +402,10 @@ def link_by_thread(orders: list[Order], known: dict[str, set[str]] | None = None
             (order_id,) = candidates
             logger.info(f"Linked message {o.message_id} (no order ID) to order {order_id} via its Gmail thread")
             result.append(replace(o, order_id=order_id))
+        elif not candidates and o.thread_id:
+            result.append(replace(o, order_id=thread_order_id(o)))
         else:
-            reason = "several orders in its thread" if candidates else "no order with an ID in its thread"
+            reason = "several orders in its thread" if candidates else "no Gmail thread"
             logger.warning(f"No order ID for message {o.message_id} ({reason}); recording it as its own order")
             result.append(o)
     return result
@@ -398,7 +415,8 @@ def group_by_order_id(orders: list[Order]) -> list[Order]:
     """Collapse all emails for one order into a single record.
 
     The most recently received email wins (tip added, price adjusted), except
-    that a cancellation always wins, whenever it arrived.
+    that a cancellation always wins, whenever it arrived. An order that had a
+    price adjustment stays Adjusted even if a later tip receipt wins.
     """
     groups: dict[str, list[Order]] = {}
     for order in orders:
@@ -415,6 +433,9 @@ def group_by_order_id(orders: list[Order]) -> list[Order]:
                 if older is not winner:
                     breakdown = breakdown.filled_from(older.breakdown)
             winner = replace(winner, breakdown=breakdown)
+        if winner.status == STATUS_COMPLETED and any(o.status == STATUS_ADJUSTED for o in group):
+            # e.g. receipt -> refund -> tip receipt: the price was still adjusted
+            winner = replace(winner, status=STATUS_ADJUSTED)
         replaced = frozenset(o.message_id for o in group if o.message_id != winner.message_id)
         result.append(replace(winner, replaced_message_ids=winner.replaced_message_ids | replaced))
     return result

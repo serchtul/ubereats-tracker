@@ -235,14 +235,60 @@ class LinkByThreadTest(unittest.TestCase):
             linked = link_by_thread([update], known={"thread-1": {"order-from-sheet"}})
         self.assertEqual(linked[0].order_id, "order-from-sheet")
 
-    def test_no_link_when_thread_is_ambiguous_or_unknown(self):
+    def test_no_link_when_thread_is_ambiguous_or_missing(self):
+        from dataclasses import replace
         from email_parser import link_by_thread
         _, update = self.receipt_and_update(update_thread="thread-2")
-        for known in ({"thread-2": {"order-a", "order-b"}}, {}):
+        cases = [
+            (update, {"thread-2": {"order-a", "order-b"}}, "several orders in its thread"),
+            (replace(update, thread_id=""), {}, "no Gmail thread"),
+        ]
+        for email, known, reason in cases:
             with self.assertLogs("email_parser", "WARNING") as logs:
-                linked = link_by_thread([update], known=known)
+                linked = link_by_thread([email], known=known)
             self.assertTrue(linked[0].order_id.startswith("MSG-"))
-            self.assertIn("recording it as its own order", logs.output[0])
+            self.assertIn(reason, logs.output[0])
+
+
+class ThreadOrderKeyTest(unittest.TestCase):
+    """Late-2025 layout: no email of the order has an ID; same thread, same order time."""
+
+    def emails(self, thread="thread-x"):
+        from dataclasses import replace
+        made = []
+        for i, name in enumerate(("receipt_en_no_xid", "refund_en_no_xid", "tip_en_no_xid")):
+            with self.assertLogs("email_parser", "INFO"):
+                o = load(name, "Your Friday afternoon order with Uber Eats",
+                         f"Fri, 28 Nov 2025 19:{31 + i * 5}:00 +0000", f"m-{name}")
+            made.append(replace(o, thread_id=thread))
+        return made
+
+    def test_receipt_refund_and_tip_receipt_are_one_order(self):
+        from email_parser import link_by_thread
+        linked = link_by_thread(self.emails())
+        self.assertEqual({o.order_id for o in linked}, {"THREAD-thread-x-202511281248"})
+        merged = group_by_order_id(linked)
+        self.assertEqual(len(merged), 1)
+        o = merged[0]
+        self.assertEqual((o.amount, o.message_id), (153.00, "m-tip_en_no_xid"))   # newest: tip receipt
+        self.assertEqual(o.status, STATUS_ADJUSTED)                                # refund happened
+        self.assertEqual(o.restaurant, "Diner Ficticio - Sur")
+        self.assertEqual(o.breakdown.savings, 25.00)                                # from the receipt
+        self.assertEqual(o.replaced_message_ids, frozenset({"m-receipt_en_no_xid", "m-refund_en_no_xid"}))
+
+    def test_two_orders_in_one_thread_stay_separate(self):
+        from dataclasses import replace
+        from email_parser import link_by_thread
+        receipt = self.emails()[0]
+        other = replace(receipt, message_id="m-other", date=datetime(2025, 11, 28, 19, 5))
+        linked = link_by_thread([receipt, other])
+        self.assertEqual(len({o.order_id for o in linked}), 2)
+
+    def test_has_order_id_excludes_made_up_ids(self):
+        from email_parser import has_order_id
+        self.assertTrue(has_order_id(ORDER_XID))
+        self.assertFalse(has_order_id("MSG-abc"))
+        self.assertFalse(has_order_id("THREAD-abc-202511281248"))
 
 
 class MergeAcrossEmailsTest(unittest.TestCase):

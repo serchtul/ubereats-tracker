@@ -7,7 +7,7 @@ from googleapiclient.errors import HttpError
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
 from email_parser import has_order_id
-from models import Breakdown, Order, STATUS_CANCELED
+from models import Breakdown, Order, STATUS_ADJUSTED, STATUS_CANCELED, STATUS_COMPLETED
 from config import (
     SHEET_TRANSACTIONS,
     SHEET_SUMMARY,
@@ -331,6 +331,8 @@ def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
                 continue
             # Keep details the recorded email had and this one lacks (e.g. savings).
             order = replace(order, breakdown=order.breakdown.filled_from(_row_breakdown(row)))
+            if order.status == STATUS_COMPLETED and _cell(row, COL_STATUS) == STATUS_ADJUSTED:
+                order = replace(order, status=STATUS_ADJUSTED)   # price was adjusted earlier
         replaced = (row_replaced | set(order.replaced_message_ids) | {row_message_id}) - {order.message_id, ""}
         order = replace(order, replaced_message_ids=frozenset(replaced))
         plan.updates.append((i + 1, order_to_row(order)))
