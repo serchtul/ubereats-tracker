@@ -80,6 +80,29 @@ class CallWithRateLimitTest(unittest.TestCase):
             self.assertEqual((call.calls, sleeps), (1, []))
 
 
+class RateLimitListenerTest(unittest.TestCase):
+    def test_listener_runs_before_wait_and_its_time_is_deducted(self):
+        now = [100.0]
+        seen = []
+
+        def listener(api, wait):
+            seen.append((api, wait))
+            now[0] += 25          # pretend writing pending rows took 25s
+
+        call = FakeCall(http_error(429), "ok")
+        sleeps = []
+        with rate_limit.rate_limit_listener(listener), self.assertLogs("rate_limit", "INFO") as logs:
+            call_with_rate_limit(call, "Gmail", sleep=sleeps.append, clock=lambda: now[0])
+        self.assertEqual(seen, [("Gmail", 60.0)])
+        self.assertEqual(sleeps, [35.0])
+        self.assertTrue(any("used 25s of the wait, 35s left" in line for line in logs.output))
+
+    def test_listener_is_removed_after_the_block(self):
+        with rate_limit.rate_limit_listener(lambda api, wait: None):
+            self.assertEqual(len(rate_limit._listeners), 1)
+        self.assertEqual(rate_limit._listeners, [])
+
+
 class NetworkErrorTest(unittest.TestCase):
     def test_transient_errors_retry_with_reconnect(self):
         for error in (ssl.SSLEOFError(8, "EOF occurred in violation of protocol"),

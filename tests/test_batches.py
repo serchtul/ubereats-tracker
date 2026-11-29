@@ -42,6 +42,23 @@ class FakeSheets:
         return len(plan.appends), len(plan.updates), plan.skipped
 
 
+def rate_limited_gmail_call():
+    """Simulates a Gmail request inside the fetch that gets one 429 before succeeding."""
+    import httplib2
+    from googleapiclient.errors import HttpError
+    import rate_limit
+
+    attempts = []
+
+    def call():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise HttpError(httplib2.Response({"status": 429}), b"{}")
+        return "ok"
+
+    return rate_limit.call_with_rate_limit(call, "Gmail", sleep=lambda s: None)
+
+
 class ProcessInBatchesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -83,6 +100,41 @@ class ProcessInBatchesTest(unittest.TestCase):
         self.assertEqual((order_a[0][2], order_a[0][5]), ("120.0", "E3"))
         self.assertEqual(order_a[0][COL_REPLACED_IDS], "E1,E2")   # recorded, not refetched next run
         self.assertEqual((totals.added, totals.updated), (2, 0))
+
+    def test_gmail_rate_limit_writes_pending_batch_early(self):
+        def fetch():
+            for i in range(3):
+                yield email(f"m{i}", f"order-{i}", 100.0, 10)
+            rate_limited_gmail_call()          # 4th fetch is rate limited
+            yield email("m3", "order-3", 100.0, 10)
+
+        for i in range(4):
+            self.cache.put({"message_id": f"m{i}"})
+        rows = [HEADER]
+        sheets = FakeSheets()
+        written_before_m3 = []
+        real_upsert = sheets.upsert_orders
+
+        def upsert(orders, existing_rows):
+            written_before_m3.append([o.message_id for o in orders])
+            return real_upsert(orders, existing_rows)
+
+        sheets.upsert_orders = upsert
+        with self.assertLogs("main", "INFO") as logs, self.assertLogs("rate_limit", "WARNING"):
+            totals = main.process_in_batches(fetch(), sheets, rows, self.cache, batch_size=100)
+
+        self.assertEqual([sorted(b) for b in written_before_m3], [["m0", "m1", "m2"], ["m3"]])
+        self.assertEqual(totals.added, 4)
+        self.assertEqual(self.cache.message_ids(), set())
+        self.assertTrue(any("Gmail rate limit" in line for line in logs.output))
+
+    def test_sheets_rate_limit_does_not_trigger_a_write(self):
+        writer = main.BatchWriter(FakeSheets(), [HEADER], self.cache, batch_size=100)
+        writer.add(email("m0", "order-0", 100.0, 10))
+        writer.on_rate_limit("Sheets", 60.0)
+        self.assertEqual(writer.sheets.writes, 0)
+        writer.on_rate_limit("Gmail", 60.0)
+        self.assertEqual(writer.sheets.writes, 1)
 
     def test_failed_write_keeps_that_batch_cached(self):
         emails = [email(f"m{i}", f"order-{i}", 100.0, 10) for i in range(4)]

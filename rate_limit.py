@@ -16,7 +16,8 @@ import logging
 import socket
 import ssl
 import time
-from typing import Callable, TypeVar
+from contextlib import contextmanager
+from typing import Callable, Iterator, TypeVar
 from urllib.parse import urlparse
 
 import httplib2
@@ -38,6 +39,20 @@ _TRANSIENT_ERRNOS = {errno.ETIMEDOUT, errno.EPIPE, errno.ECONNABORTED, errno.ECO
 _RATE_LIMIT_REASONS = ("rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED")
 
 T = TypeVar("T")
+
+# Called with (api, wait_seconds) when a request is rate limited, before waiting.
+# Lets the caller use the wait (e.g. write pending rows); the time it spends is
+# taken off the wait.
+_listeners: list[Callable[[str, float], None]] = []
+
+
+@contextmanager
+def rate_limit_listener(fn: Callable[[str, float], None]) -> Iterator[None]:
+    _listeners.append(fn)
+    try:
+        yield
+    finally:
+        _listeners.remove(fn)
 
 
 def is_rate_limited(error: HttpError) -> bool:
@@ -71,6 +86,7 @@ def call_with_rate_limit(
     api: str,
     sleep: Callable[[float], None] | None = None,
     reset_connections: Callable[[], None] = lambda: None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> T:
     sleep = sleep or time.sleep
     rate_limit_attempt = network_attempt = 0
@@ -86,7 +102,17 @@ def call_with_rate_limit(
                 f"{api} API rate limit hit (HTTP {e.resp.status}); "
                 f"waiting {wait:.0f}s before retry {rate_limit_attempt}/{MAX_RETRIES}"
             )
-            sleep(wait)
+            if _listeners:
+                started = clock()
+                for fn in list(_listeners):
+                    fn(api, wait)
+                used = clock() - started
+                remaining = max(0.0, wait - used)
+                if used >= 1:
+                    logger.info(f"{api} API: used {used:.0f}s of the wait, {remaining:.0f}s left")
+                sleep(remaining)
+            else:
+                sleep(wait)
             logger.info(f"{api} API: resuming after {wait:.0f}s rate-limit wait")
         except Exception as e:
             if not is_transient_network_error(e) or network_attempt >= NETWORK_RETRIES:

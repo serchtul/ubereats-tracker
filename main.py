@@ -7,6 +7,7 @@ from gmail_client import fetch_uber_eats_emails
 from email_parser import parse_order, group_by_order_id
 from sheets_client import SheetsClient, known_message_ids
 from email_cache import EmailCache
+from rate_limit import rate_limit_listener
 from config import CACHE_FILE, WRITE_BATCH_SIZE
 
 logging.basicConfig(
@@ -26,6 +27,64 @@ class Totals:
     skipped: int = 0
 
 
+class BatchWriter:
+    """Collects parsed emails and writes them to the sheet in batches.
+
+    A batch is written when it reaches `batch_size` emails or when Gmail rate
+    limits us, whichever comes first: the rate-limit wait is dead time anyway,
+    so the pending rows go to the sheet during it.
+
+    Within a batch, an order's emails are merged (latest wins, cancellation always
+    wins); across batches, the same rules are applied against the rows already
+    written, which upsert_orders keeps current in existing_rows. A batch's emails
+    are removed from the cache only after the batch is written.
+    """
+
+    def __init__(self, sheets: SheetsClient, existing_rows: list[list], cache: EmailCache, batch_size: int):
+        self.sheets = sheets
+        self.existing_rows = existing_rows
+        self.cache = cache
+        self.batch_size = batch_size
+        self.totals = Totals()
+        self._ids: list[str] = []
+        self._orders = []
+        self._writing = False
+
+    def add(self, email: dict) -> None:
+        self.totals.fetched += 1
+        self._ids.append(email["message_id"])
+        if (order := parse_order(email)) is not None:
+            self.totals.parsed += 1
+            self._orders.append(order)
+        if len(self._ids) >= self.batch_size:
+            self.flush("batch full")
+
+    def on_rate_limit(self, api: str, wait: float) -> None:
+        if api == "Gmail" and self._ids and not self._writing:
+            logger.info(f"Gmail rate limited for {wait:.0f}s: writing the {len(self._ids)} pending emails meanwhile")
+            self.flush("Gmail rate limit")
+
+    def flush(self, reason: str = "end of fetch") -> None:
+        if not self._ids or self._writing:
+            return
+        self._writing = True
+        try:
+            orders = group_by_order_id(self._orders)
+            added, updated, skipped = self.sheets.upsert_orders(orders, self.existing_rows)
+            self.cache.delete(self._ids)
+        finally:
+            self._writing = False
+        self.totals.added += added
+        self.totals.updated += updated
+        self.totals.skipped += skipped
+        logger.info(
+            f"Wrote batch of {len(self._ids)} emails ({reason}): {added} added, {updated} updated, "
+            f"{skipped} skipped ({self.totals.fetched} emails processed so far)"
+        )
+        self._ids.clear()
+        self._orders.clear()
+
+
 def process_in_batches(
     emails: Iterable[dict],
     sheets: SheetsClient,
@@ -33,43 +92,14 @@ def process_in_batches(
     cache: EmailCache,
     batch_size: int,
 ) -> Totals:
-    """Parse emails as they arrive and write every `batch_size` of them to the sheet.
+    """Parse emails as they arrive and write them to the sheet in batches (see BatchWriter)."""
+    writer = BatchWriter(sheets, existing_rows, cache, batch_size)
+    with rate_limit_listener(writer.on_rate_limit):
+        for email in emails:
+            writer.add(email)
+        writer.flush()
 
-    Within a batch, an order's emails are merged (latest wins, cancellation always
-    wins); across batches, the same rules are applied against the rows already
-    written, which upsert_orders keeps current in existing_rows. A batch's emails
-    are removed from the cache only after the batch is written.
-    """
-    totals = Totals()
-    batch_ids: list[str] = []
-    batch_orders = []
-
-    def flush() -> None:
-        if not batch_ids:
-            return
-        orders = group_by_order_id(batch_orders)
-        added, updated, skipped = sheets.upsert_orders(orders, existing_rows)
-        cache.delete(batch_ids)
-        totals.added += added
-        totals.updated += updated
-        totals.skipped += skipped
-        logger.info(
-            f"Wrote batch of {len(batch_ids)} emails: {added} added, {updated} updated, {skipped} skipped "
-            f"({totals.fetched} emails processed so far)"
-        )
-        batch_ids.clear()
-        batch_orders.clear()
-
-    for email in emails:
-        totals.fetched += 1
-        batch_ids.append(email["message_id"])
-        if (order := parse_order(email)) is not None:
-            totals.parsed += 1
-            batch_orders.append(order)
-        if len(batch_ids) >= batch_size:
-            flush()
-    flush()
-
+    totals = writer.totals
     logger.info(
         f"Fetched {totals.fetched} emails, parsed {totals.parsed} orders "
         f"({totals.fetched - totals.parsed} failed/skipped)"
@@ -81,7 +111,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Uber Eats Gmail → Google Sheets tracker")
     parser.add_argument("--spreadsheet-id", required=True, help="Google Sheets spreadsheet ID")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    parser.add_argument(
+        "--batch-size", type=int, default=WRITE_BATCH_SIZE,
+        help=f"Write to the sheet every N fetched emails, or sooner if Gmail rate limits us (default {WRITE_BATCH_SIZE})",
+    )
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
 
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -101,7 +137,7 @@ def main() -> None:
     logger.info("Fetching Uber Eats emails from Gmail...")
     with EmailCache(CACHE_FILE) as cache:
         emails = fetch_uber_eats_emails(creds, skip_message_ids=known_message_ids(existing_rows), cache=cache)
-        totals = process_in_batches(emails, sheets, existing_rows, cache, WRITE_BATCH_SIZE)
+        totals = process_in_batches(emails, sheets, existing_rows, cache, args.batch_size)
     added, updated, skipped = totals.added, totals.updated, totals.skipped
 
     # 6. Rebuild monthly summary
