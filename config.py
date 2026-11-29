@@ -55,5 +55,8 @@ SUMMARY_HEADERS = ["Year", "Month", "Currency", "Total Amount", "Order Count", "
 
 DEFAULT_CURRENCY = "MXN"
 
+# Fetched emails waiting to be written to the sheet (see email_cache.py)
+CACHE_FILE = "email_cache.sqlite3"
+
 TOKEN_FILE = "token.json"
 CREDENTIALS_FILE = "credentials.json"

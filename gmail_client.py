@@ -5,28 +5,50 @@ from googleapiclient.discovery import build
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
 from config import GMAIL_QUERY
+from email_cache import EmailCache
 
 logger = logging.getLogger(__name__)
 
 
 def fetch_uber_eats_emails(
-    creds: Credentials, skip_message_ids: Collection[str] = ()
+    creds: Credentials,
+    skip_message_ids: Collection[str] = (),
+    cache: EmailCache | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield full Uber Eats emails one at a time, except those whose IDs are in
     skip_message_ids (already recorded in the sheet).
 
     A generator, so the caller can parse each email and drop its body before the
     next one is fetched, instead of holding every body in memory at once.
+
+    With a cache, emails left over from an interrupted run are read from it
+    instead of Gmail, and each newly fetched email is saved to it. The caller
+    deletes entries once they're written to the sheet.
     """
     service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest)
     message_ids = _list_all_messages(service)
     to_fetch = [m for m in message_ids if m["id"] not in skip_message_ids]
+
+    cached_ids: set[str] = set()
+    if cache is not None:
+        cached_ids = cache.message_ids()
+        stale = cached_ids & set(skip_message_ids)   # written to the sheet, cleanup missed
+        if stale:
+            cache.delete(stale)
+            cached_ids -= stale
+    from_cache = sum(1 for m in to_fetch if m["id"] in cached_ids)
     logger.info(
         f"Found {len(message_ids)} Uber Eats emails: "
-        f"{len(message_ids) - len(to_fetch)} already in the sheet, fetching {len(to_fetch)}"
+        f"{len(message_ids) - len(to_fetch)} already in the sheet, "
+        f"{from_cache} cached from an earlier run, fetching {len(to_fetch) - from_cache}"
     )
 
     for msg_meta in to_fetch:
+        if msg_meta["id"] in cached_ids:
+            cached = cache.get(msg_meta["id"])
+            if cached is not None:
+                yield cached
+                continue
         try:
             msg = service.users().messages().get(
                 userId="me", id=msg_meta["id"], format="full"
@@ -34,7 +56,10 @@ def fetch_uber_eats_emails(
         except Exception as e:
             logger.warning(f"Failed to fetch message {msg_meta['id']}: {e}")
             continue
-        yield _extract_email_data(msg)
+        email = _extract_email_data(msg)
+        if cache is not None:
+            cache.put(email)
+        yield email
 
 
 def _list_all_messages(service) -> list[dict]:

@@ -120,6 +120,7 @@ After `Status` come the price-detail columns. A blank cell means the email didn'
   ```
   [WARNING] Sheets API rate limit hit (HTTP 429); waiting 60s before retry 1/6
   ```
+- Fetched emails are kept in `email_cache.sqlite3` until they're written to the sheet, so if a run fails partway the next one reads them from there instead of downloading them again. The file holds full email bodies (gitignored) and is emptied as emails are processed.
 - Dropped connections (SSL EOF, reset, timeout) are retried up to 4 times on a fresh connection, after 2–16s. All writes are safe to retry: new rows are written to explicit row numbers rather than appended, so a retry can't add them twice.
 
 ---
