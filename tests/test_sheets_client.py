@@ -168,15 +168,23 @@ class MultipleEmailsPerOrderTest(unittest.TestCase):
 
 
 class UpsertRequestCountTest(unittest.TestCase):
-    def make_client(self, existing_values: list[list]) -> tuple[SheetsClient, mock.MagicMock]:
+    def make_client(self, existing_values: list[list], row_count: int = 1000) -> tuple[SheetsClient, mock.MagicMock]:
         client = object.__new__(SheetsClient)   # skip __init__ (no credentials needed)
         client.spreadsheet_id = "dummy"
         api = mock.MagicMock()
         api.values().get().execute.return_value = {"values": existing_values}
+        api.get().execute.return_value = {"sheets": [
+            {"properties": {"title": "Monthly Summary", "sheetId": 7, "gridProperties": {"rowCount": 1000}}},
+            {"properties": {"title": "Transactions", "sheetId": 3, "gridProperties": {"rowCount": row_count}}},
+        ]}
         client._sheets_api = api
         return client, api
 
-    def test_many_orders_take_two_write_requests(self):
+    @staticmethod
+    def calls(method) -> list:
+        return [c for c in method.call_args_list if c.kwargs]
+
+    def test_many_orders_take_one_write_request(self):
         existing = [HEADER, ["2026-01-01", "x", "1", "MXN", "order-0", "msg-0"]]
         client, api = self.make_client(existing)
         orders = [order("order-0", "msg-0-new")] + [order(f"order-{i}", f"msg-{i}") for i in range(1, 501)]
@@ -184,21 +192,32 @@ class UpsertRequestCountTest(unittest.TestCase):
         added, updated, skipped = client.upsert_orders(orders)
 
         self.assertEqual((added, updated, skipped), (500, 1, 0))
-        append_calls = [c for c in api.values().append.call_args_list if c.kwargs]
-        batch_calls = [c for c in api.values().batchUpdate.call_args_list if c.kwargs]
-        self.assertEqual(len(append_calls), 1)
-        self.assertEqual(len(append_calls[0].kwargs["body"]["values"]), 500)
-        self.assertEqual(len(batch_calls), 1)
-        data = batch_calls[0].kwargs["body"]["data"]
-        self.assertEqual(len(data), 1)
-        self.assertTrue(data[0]["range"].endswith("!A2:S2"))
-        api.values().update.assert_not_called()
+        writes = self.calls(api.values().batchUpdate)
+        self.assertEqual(len(writes), 1)
+        data = writes[0].kwargs["body"]["data"]
+        self.assertTrue(data[0]["range"].endswith("!A3:S502"))   # new rows right after row 2
+        self.assertEqual(len(data[0]["values"]), 500)
+        self.assertTrue(data[1]["range"].endswith("!A2:S2"))     # updated row
+        api.values().append.assert_not_called()                  # append isn't safe to retry
+        self.assertEqual(self.calls(api.batchUpdate), [])        # 1,000 rows is enough
+
+    def test_grows_grid_before_writing_past_it(self):
+        existing = [HEADER] + [["2026-01-01", "x", "1", "MXN", f"old-{i}", f"m-{i}"] for i in range(998)]
+        client, api = self.make_client(existing, row_count=1000)
+        client.upsert_orders([order(f"order-{i}", f"msg-{i}") for i in range(5)])
+
+        grow = self.calls(api.batchUpdate)
+        self.assertEqual(len(grow), 1)
+        props = grow[0].kwargs["body"]["requests"][0]["updateSheetProperties"]
+        self.assertEqual(props["properties"], {"sheetId": 3, "gridProperties": {"rowCount": 1004}})
+        data = self.calls(api.values().batchUpdate)[0].kwargs["body"]["data"]
+        self.assertTrue(data[0]["range"].endswith("!A1000:S1004"))
 
     def test_nothing_new_makes_no_writes(self):
-        client, api = self.make_client([["Date"], ["2026-01-01", "x", "1", "MXN", "order-0", "msg-0"]])
+        client, api = self.make_client([HEADER, ["2026-01-01", "x", "1", "MXN", "order-0", "msg-0"]])
         self.assertEqual(client.upsert_orders([order("order-0", "msg-0")]), (0, 0, 1))
-        self.assertFalse([c for c in api.values().append.call_args_list if c.kwargs])
-        self.assertFalse([c for c in api.values().batchUpdate.call_args_list if c.kwargs])
+        self.assertEqual(self.calls(api.values().batchUpdate), [])
+        self.assertEqual(self.calls(api.batchUpdate), [])
 
 
 if __name__ == "__main__":

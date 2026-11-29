@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
 from models import Breakdown, Order, STATUS_CANCELED
@@ -51,10 +52,15 @@ class SheetsClient:
                 requests.append({"addSheet": {"properties": {"title": title}}})
 
         if requests:
-            self._sheets_api.batchUpdate(
-                spreadsheetId=self.spreadsheet_id,
-                body={"requests": requests},
-            ).execute()
+            try:
+                self._sheets_api.batchUpdate(
+                    spreadsheetId=self.spreadsheet_id,
+                    body={"requests": requests},
+                ).execute()
+            except HttpError as e:
+                # A retry after a dropped connection can find the sheets already created.
+                if e.resp.status != 400 or b"already exists" not in (e.content or b""):
+                    raise
             logger.info(f"Created missing sheets: {[r['addSheet']['properties']['title'] for r in requests]}")
 
         # Write headers if sheets were just created (or are empty)
@@ -101,16 +107,20 @@ class SheetsClient:
             existing_rows = self.read_rows()
         plan = plan_upsert(orders, existing_rows)
 
+        # New rows go at explicit row numbers right after the existing data, not via
+        # values.append: if a dropped connection makes us retry, rewriting the same
+        # cells is harmless, while a retried append could add the rows twice.
+        first_new_row = len(existing_rows) + 1
         if plan.appends:
-            self._sheets_api.values().append(
-                spreadsheetId=self.spreadsheet_id,
-                range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
-                valueInputOption="USER_ENTERED",
-                insertDataOption="INSERT_ROWS",
-                body={"values": plan.appends},
-            ).execute()
+            self._ensure_row_count(first_new_row + len(plan.appends) - 1)
 
         data = [
+            {
+                "range": f"'{SHEET_TRANSACTIONS}'!A{first_new_row}:{_LAST_COL}{first_new_row + len(plan.appends) - 1}",
+                "values": plan.appends,
+            }
+        ] if plan.appends else []
+        data += [
             {"range": f"'{SHEET_TRANSACTIONS}'!A{n}:{_LAST_COL}{n}", "values": [row]}
             for n, row in plan.updates
         ] + [
@@ -124,6 +134,31 @@ class SheetsClient:
             ).execute()
 
         return len(plan.appends), len(plan.updates), plan.skipped
+
+    def _ensure_row_count(self, rows_needed: int) -> None:
+        """Grow the Transactions grid to at least rows_needed rows (a new sheet has
+        1,000; writing past the end fails). Sets an absolute row count, so it is
+        safe to retry."""
+        meta = self._sheets_api.get(
+            spreadsheetId=self.spreadsheet_id, fields="sheets.properties"
+        ).execute()
+        props = next(
+            sheet["properties"] for sheet in meta["sheets"]
+            if sheet["properties"]["title"] == SHEET_TRANSACTIONS
+        )
+        current = props.get("gridProperties", {}).get("rowCount", 0)
+        if current >= rows_needed:
+            return
+        self._sheets_api.batchUpdate(
+            spreadsheetId=self.spreadsheet_id,
+            body={"requests": [{
+                "updateSheetProperties": {
+                    "properties": {"sheetId": props["sheetId"], "gridProperties": {"rowCount": rows_needed}},
+                    "fields": "gridProperties.rowCount",
+                }
+            }]},
+        ).execute()
+        logger.info(f"Grew '{SHEET_TRANSACTIONS}' from {current} to {rows_needed} rows")
 
     # -------------------------------------------------------------------------
     # Monthly Summary

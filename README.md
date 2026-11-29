@@ -120,6 +120,7 @@ After `Status` come the price-detail columns. A blank cell means the email didn'
   ```
   [WARNING] Sheets API rate limit hit (HTTP 429); waiting 60s before retry 1/6
   ```
+- Dropped connections (SSL EOF, reset, timeout) are retried up to 4 times on a fresh connection, after 2–16s. All writes are safe to retry: new rows are written to explicit row numbers rather than appended, so a retry can't add them twice.
 
 ---
 
