@@ -89,6 +89,18 @@ class PlanUpsertTest(unittest.TestCase):
         self.assertEqual(cols["tip"], 20.0)
         self.assertEqual((cols["paid_card"], cols["paid_uber_credits"]), (200.0, -184.5))
 
+    def test_skip_reasons(self):
+        older_row = [HEADER, recorded(order("order-a", "msg-tip", day=11))]
+        plan = plan_upsert([order("order-a", "msg-receipt", day=10)], older_row)
+        self.assertEqual(plan.skips, [("msg-receipt", "older than msg-tip, already in the row for order order-a")])
+
+        canceled_row = [HEADER, recorded(order("order-a", "msg-cancel", amount=0.0, status=STATUS_CANCELED))]
+        plan = plan_upsert([order("order-a", "msg-late", day=12)], canceled_row)
+        self.assertEqual(plan.skips, [("msg-late", "order order-a is Canceled in the sheet")])
+
+        plan = plan_upsert([order("order-a", "msg-tip", day=11)], older_row)
+        self.assertEqual(plan.skips, [("msg-tip", "already in the sheet")])
+
     def test_known_message_ids(self):
         rows = [HEADER, recorded(order("order-a", "msg-a")), ["short row"], recorded(order("order-b", "msg-b"))]
         self.assertEqual(known_message_ids(rows), {"msg-a", "msg-b"})
@@ -204,6 +216,16 @@ class UpsertRequestCountTest(unittest.TestCase):
         self.assertEqual(props["properties"], {"sheetId": 3, "gridProperties": {"rowCount": 1004}})
         data = self.calls(api.values().batchUpdate)[0].kwargs["body"]["data"]
         self.assertTrue(data[0]["range"].endswith("!A1000:T1004"))
+
+    def test_each_skip_is_logged_with_its_message_id(self):
+        client, api = self.make_client([HEADER, recorded(order("order-a", "msg-tip", day=11))])
+        with self.assertLogs("sheets_client", "INFO") as logs:
+            client.upsert_orders([order("order-a", "msg-receipt", day=10)])
+        self.assertIn(
+            "Kept existing row instead of email msg-receipt: older than msg-tip, already in the row "
+            "for order order-a; recorded it as replaced",
+            logs.output[-1],
+        )
 
     def test_nothing_new_makes_no_writes(self):
         client, api = self.make_client([HEADER, ["2026-01-01", "x", "1", "MXN", "order-0", "msg-0"]])

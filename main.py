@@ -109,7 +109,7 @@ class BatchWriter:
         held = f", incl. {len(self._held_ids)} without an order ID" if final and self._held_ids else ""
         logger.info(
             f"Wrote batch of {len(ids)} emails ({reason}{held}): {added} added, {updated} updated, "
-            f"{skipped} skipped ({self.totals.fetched} emails processed so far)"
+            f"{skipped} older/superseded emails recorded ({self.totals.fetched} emails processed so far)"
         )
         self._ids.clear()
         self._orders.clear()
@@ -201,7 +201,10 @@ def main() -> None:
     sheets.rebuild_monthly_summary()
 
     # 7. Report
-    print(f"\nDone: {added} added, {updated} updated (tip/price change or cancellation), {skipped} skipped")
+    print(
+        f"\nDone: {added} added, {updated} updated (tip/price change or cancellation), "
+        f"{skipped} older/superseded emails recorded (row already had a newer email or a cancellation)"
+    )
 
 
 if __name__ == "__main__":

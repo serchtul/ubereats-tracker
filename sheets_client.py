@@ -139,6 +139,8 @@ class SheetsClient:
         # Keep the caller's copy of the sheet current, so a later batch in the same
         # run is planned against what's now in the sheet.
         apply_plan(existing_rows, plan)
+        for message_id, reason in plan.skips:
+            logger.info(f"Kept existing row instead of email {message_id}: {reason}; recorded it as replaced")
         return len(plan.appends), len(plan.updates), plan.skipped
 
     def _ensure_row_count(self, rows_needed: int) -> None:
@@ -284,7 +286,12 @@ class UpsertPlan:
     updates: list[tuple[int, list]] = field(default_factory=list)  # (1-based sheet row, row)
     # Rows that keep their values but must record more replaced message IDs
     id_updates: list[tuple[int, str]] = field(default_factory=list)  # (1-based sheet row, cell)
-    skipped: int = 0
+    # Emails whose order's row was left as is, with why: (message ID, reason)
+    skips: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def skipped(self) -> int:
+        return len(self.skips)
 
 
 def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
@@ -308,7 +315,7 @@ def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
         email_ids = {order.message_id} | set(order.replaced_message_ids)
 
         if order.message_id in recorded_messages:
-            plan.skipped += 1
+            plan.skips.append((order.message_id, "already in the sheet"))
             if i is not None and email_ids - recorded_messages:
                 row = rows[i]
                 plan.id_updates.append((i + 1, _ids_cell(_row_replaced_ids(row) | (email_ids - {_cell(row, COL_MESSAGE_ID).lstrip("'")}))))
@@ -326,7 +333,11 @@ def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
             older = row_received is not None and _utc(order.email_date) <= row_received
             if _cell(row, COL_STATUS) == STATUS_CANCELED or older:
                 # Row stays as is, but remember these emails so they aren't fetched again.
-                plan.skipped += 1
+                reason = (
+                    f"order {order.order_id} is Canceled in the sheet" if _cell(row, COL_STATUS) == STATUS_CANCELED
+                    else f"older than {row_message_id}, already in the row for order {order.order_id}"
+                )
+                plan.skips.append((order.message_id, reason))
                 plan.id_updates.append((i + 1, _ids_cell(row_replaced | email_ids)))
                 continue
             # Keep details the recorded email had and this one lacks (e.g. savings).
