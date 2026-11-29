@@ -29,10 +29,16 @@ _RESTAURANT_PATTERNS = [
     re.compile(r"Tu .+? de (.+?)(?:\s*[-–]\s*Recibo|\s*\||$)", re.IGNORECASE),
 ]
 
+_RE_UBER_EATS_SUFFIX = re.compile(r"\s+(?:y de|and(?: from)?)\s+Uber Eats$", re.IGNORECASE)
+
 # "<prev word> Total <currency><amount>", e.g. "New Total MX$15.50".
 # \bTotal\b never matches inside "Subtotal".
+# Currency before an amount: a symbol ("MX$100.00", "$250.00", "€10.00") or an
+# ISO code ("CAD 42.50", seen on receipts for orders outside Mexico).
+_CURRENCY = r"(?:MX\$|US\$|CA\$|\$|€|£|(?:CAD|USD|MXN|EUR|GBP)\s?)"
+
 _RE_TOTAL = re.compile(
-    r"(?:(\w+)\s+)?\bTotal\b(?:\s+del\s+pedido)?\s*:?\s*(MX\$|US\$|CA\$|\$|€|£)?\s*([\d,]+\.\d{2})",
+    r"(?:(\w+)\s+)?\bTotal\b(?:\s+del\s+pedido)?\s*:?\s*(" + _CURRENCY + r")?\s*([\d,]+\.\d{2})",
     re.IGNORECASE,
 )
 _SKIP_TOTAL_PREFIXES = {"previous", "anterior"}
@@ -59,7 +65,7 @@ _RE_DATE_ES_LONG = re.compile(
 )
 
 # Breakdown ----------------------------------------------------------------
-_AMT = r"(-?)\s*(?:MX\$|US\$|CA\$|\$|€|£)\s*([\d,]+\.\d{2})"
+_AMT = r"(-?)\s*" + _CURRENCY + r"\s*([\d,]+\.\d{2})"
 
 _RE_SAVINGS = [
     re.compile(_AMT + r"\s+(?:Uber One savings|Se aplicaron ahorros)", re.IGNORECASE),
@@ -82,7 +88,7 @@ _LINE_ITEM_RES = {
 }
 _RE_DISCOUNT = re.compile(
     r"(?:Ahorros en la entrega por ser miembro|Beneficio de la membresía|Promoción|Promotion|"
-    r"Membership Benefit|Membership Savings)" + r"\s*(-)\s*(?:MX\$|US\$|\$)\s*([\d,]+\.\d{2})",
+    r"Membership Benefit|Membership Savings)" + r"\s*(-)\s*" + _CURRENCY + r"\s*([\d,]+\.\d{2})",
     re.IGNORECASE,
 )
 
@@ -189,7 +195,8 @@ def _extract_restaurant(text: str) -> str | None:
     for pattern in _RESTAURANT_PATTERNS:
         m = pattern.search(text)
         if m:
-            name = m.group(1).strip()
+            # "Este es el recibo de X y de Uber Eats." (Uber Eats as co-seller)
+            name = _RE_UBER_EATS_SUFFIX.sub("", m.group(1)).strip()
             if name:
                 return name
     return None
@@ -306,8 +313,11 @@ def _parse_payments(section: str, b: Breakdown) -> None:
 
 
 def _extract_currency(symbol: str | None, flat: str) -> str:
+    symbol = (symbol or "").strip().upper()
     if symbol in _SYMBOL_TO_CURRENCY:
         return _SYMBOL_TO_CURRENCY[symbol]
+    if symbol in _SYMBOL_TO_CURRENCY.values():   # ISO code written before the amount
+        return symbol
     m = _RE_CURRENCY_ISO.search(flat)
     if m:
         return m.group(1)

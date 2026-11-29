@@ -160,6 +160,21 @@ class BreakdownTest(unittest.TestCase):
         self.assertIsNone(o.breakdown.paid_card)
 
 
+class IsoCurrencyTest(unittest.TestCase):
+    def test_amount_written_with_currency_code(self):
+        o = es("receipt_es_iso_currency", "m-cad")
+        self.assertIsNotNone(o)
+        self.assertEqual(o.amount, 42.50)
+        self.assertEqual(o.currency, "CAD")
+        self.assertEqual(o.restaurant, "Pâtisserie Fictive (Centre)")   # no "y de Uber Eats"
+        self.assertEqual(o.date, datetime(2025, 8, 15))
+        self.assertEqual(o.breakdown.paid_card, 42.50)
+
+    def test_symbol_receipts_unchanged(self):
+        self.assertEqual((tip_receipt().amount, tip_receipt().currency), (200.00, "MXN"))
+        self.assertEqual(es("receipt_es_current", "m").currency, "MXN")
+
+
 class MergeAcrossEmailsTest(unittest.TestCase):
     def test_refund_keeps_savings_from_receipt(self):
         merged = group_by_order_id([tip_receipt(), refund_adjustment()])[0]
