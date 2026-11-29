@@ -25,7 +25,7 @@ def fetch_uber_eats_emails(
     instead of Gmail, and each newly fetched email is saved to it. The caller
     deletes entries once they're written to the sheet.
     """
-    service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest)
+    service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest, cache_discovery=False)
     message_ids = _list_all_messages(service)
     to_fetch = [m for m in message_ids if m["id"] not in skip_message_ids]
 
