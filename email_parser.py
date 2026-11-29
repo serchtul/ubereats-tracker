@@ -10,6 +10,9 @@ from config import DEFAULT_CURRENCY
 
 logger = logging.getLogger(__name__)
 
+# Order ID used when an email has none (and no order could be found via its thread)
+FALLBACK_ORDER_ID_PREFIX = "MSG-"
+
 # All patterns run against "flat" text: the email body with every run of
 # whitespace collapsed to a single space, so table cells read as one line.
 
@@ -180,8 +183,9 @@ def _parse(email_data: dict) -> Order | None:
 
     order_id = _extract_order_id(flat, raw)
     if not order_id:
-        logger.warning(f"No order ID found in message {message_id}, using message ID as fallback")
-        order_id = f"MSG-{message_id}"
+        # link_by_thread() later tries to find the order through the Gmail thread.
+        logger.info(f"No order ID in message {message_id}; will try to link it to an order via its Gmail thread")
+        order_id = FALLBACK_ORDER_ID_PREFIX + message_id
 
     return Order(
         date=_extract_order_date(flat) or email_date,
@@ -193,6 +197,7 @@ def _parse(email_data: dict) -> Order | None:
         message_id=message_id,
         status=status,
         breakdown=Breakdown() if status == STATUS_CANCELED else extract_breakdown(flat),
+        thread_id=email_data.get("thread_id", ""),
     )
 
 
@@ -351,6 +356,40 @@ def _extract_currency(symbol: str | None, flat: str) -> str:
     if m:
         return m.group(1)
     return DEFAULT_CURRENCY
+
+
+def has_order_id(order_id: str) -> bool:
+    return bool(order_id) and not order_id.startswith(FALLBACK_ORDER_ID_PREFIX)
+
+
+def link_by_thread(orders: list[Order], known: dict[str, set[str]] | None = None) -> list[Order]:
+    """Give emails without an order ID the order ID of their Gmail thread.
+
+    Some update emails (e.g. "Actualizamos el recibo de ...") have no xid, but
+    Gmail threads them with the original receipt. known maps thread IDs to the
+    order IDs already recorded for them (from the sheet). Links only when the
+    thread has exactly one order ID; otherwise the email keeps its fallback ID.
+    """
+    by_thread: dict[str, set[str]] = {t: set(ids) for t, ids in (known or {}).items()}
+    for o in orders:
+        if o.thread_id and has_order_id(o.order_id):
+            by_thread.setdefault(o.thread_id, set()).add(o.order_id)
+
+    result = []
+    for o in orders:
+        if has_order_id(o.order_id):
+            result.append(o)
+            continue
+        candidates = by_thread.get(o.thread_id, set()) if o.thread_id else set()
+        if len(candidates) == 1:
+            (order_id,) = candidates
+            logger.info(f"Linked message {o.message_id} (no order ID) to order {order_id} via its Gmail thread")
+            result.append(replace(o, order_id=order_id))
+        else:
+            reason = "several orders in its thread" if candidates else "no order with an ID in its thread"
+            logger.warning(f"No order ID for message {o.message_id} ({reason}); recording it as its own order")
+            result.append(o)
+    return result
 
 
 def group_by_order_id(orders: list[Order]) -> list[Order]:

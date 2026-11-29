@@ -145,5 +145,31 @@ class ProcessInBatchesTest(unittest.TestCase):
         self.assertEqual(self.cache.message_ids(), {"m2", "m3"})        # batch 2 kept for next run
 
 
+class ThreadLinkAcrossBatchesTest(unittest.TestCase):
+    """Real parsing: a receipt and its ID-less update, written in separate batches."""
+
+    def test_update_in_later_batch_updates_the_receipt_row(self):
+        fixtures = Path(__file__).parent / "fixtures"
+
+        def fetched(name, message_id, date_header):
+            return {"message_id": message_id, "thread_id": "thread-1", "subject": "Tu pedido con Uber Eats",
+                    "date_header": date_header, "body_html": (fixtures / f"{name}.html").read_text()}
+
+        emails = [
+            fetched("receipt_es_dotted_name", "m-receipt", "Fri, 14 Nov 2025 03:52:15 +0000"),
+            fetched("update_es_no_xid", "m-update", "Fri, 14 Nov 2025 04:02:17 +0000"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, EmailCache(str(Path(tmp) / "c.sqlite3")) as cache:
+            rows = [HEADER]
+            with self.assertLogs(level="INFO") as logs:
+                totals = main.process_in_batches(iter(emails), FakeSheets(), rows, cache, batch_size=1)
+
+        self.assertEqual(len(rows), 2)                           # one order, not two
+        self.assertEqual((rows[1][2], rows[1][5], rows[1][6]), ("270.0", "m-update", "Adjusted"))
+        self.assertEqual(rows[1][COL_REPLACED_IDS], "m-receipt")
+        self.assertEqual((totals.added, totals.updated), (1, 1))
+        self.assertTrue(any("Linked message m-update" in line for line in logs.output))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -182,7 +182,7 @@ class SpanishUpdateTest(unittest.TestCase):
         self.assertEqual((o.amount, o.status), (310.00, STATUS_COMPLETED))
 
     def test_spanish_price_update(self):
-        with self.assertLogs("email_parser", "WARNING"):       # no xid in this layout
+        with self.assertLogs("email_parser", "INFO"):          # no xid in this layout
             o = es("update_es_no_xid", "m-upd")
         self.assertEqual(o.restaurant, "Burger St. Ficticio Jr. (Centro)")
         self.assertEqual((o.amount, o.status), (270.00, STATUS_ADJUSTED))
@@ -193,6 +193,46 @@ class SpanishUpdateTest(unittest.TestCase):
         flat = "Total anterior $310.00 Total $999.99 Total actualizado $270.00"
         self.assertEqual(_extract_amount(flat), (270.00, "$"))
         self.assertEqual(_extract_amount("Total anterior $310.00 Total $280.00"), (280.00, "$"))
+
+
+class LinkByThreadTest(unittest.TestCase):
+    def receipt_and_update(self, update_thread="thread-1"):
+        from dataclasses import replace
+        receipt = replace(es("receipt_es_dotted_name", "m-receipt"), thread_id="thread-1")
+        with self.assertLogs("email_parser", "INFO"):
+            update = es("update_es_no_xid", "m-update")
+        from datetime import timedelta
+        update = replace(update, thread_id=update_thread, email_date=update.email_date + timedelta(minutes=10))
+        return receipt, update
+
+    def test_update_takes_order_id_from_its_thread(self):
+        from email_parser import link_by_thread
+        receipt, update = self.receipt_and_update()
+        with self.assertLogs("email_parser", "INFO") as logs:
+            linked = link_by_thread([receipt, update])
+        self.assertEqual(linked[1].order_id, receipt.order_id)
+        self.assertIn("Linked message m-update", logs.output[0])
+        merged = group_by_order_id(linked)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual((merged[0].amount, merged[0].status), (270.00, STATUS_ADJUSTED))
+        self.assertEqual(merged[0].breakdown.savings, 30.00)         # kept from the receipt
+        self.assertEqual(merged[0].replaced_message_ids, frozenset({"m-receipt"}))
+
+    def test_links_to_order_already_in_the_sheet(self):
+        from email_parser import link_by_thread
+        _, update = self.receipt_and_update()
+        with self.assertLogs("email_parser", "INFO"):
+            linked = link_by_thread([update], known={"thread-1": {"order-from-sheet"}})
+        self.assertEqual(linked[0].order_id, "order-from-sheet")
+
+    def test_no_link_when_thread_is_ambiguous_or_unknown(self):
+        from email_parser import link_by_thread
+        _, update = self.receipt_and_update(update_thread="thread-2")
+        for known in ({"thread-2": {"order-a", "order-b"}}, {}):
+            with self.assertLogs("email_parser", "WARNING") as logs:
+                linked = link_by_thread([update], known=known)
+            self.assertTrue(linked[0].order_id.startswith("MSG-"))
+            self.assertIn("recording it as its own order", logs.output[0])
 
 
 class MergeAcrossEmailsTest(unittest.TestCase):

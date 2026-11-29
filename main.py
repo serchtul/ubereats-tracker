@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from typing import Iterable
 from auth import get_credentials
 from gmail_client import fetch_uber_eats_emails
-from email_parser import parse_order, group_by_order_id
-from sheets_client import SheetsClient, known_message_ids
+from email_parser import parse_order, group_by_order_id, link_by_thread
+from sheets_client import SheetsClient, known_message_ids, thread_order_ids
 from email_cache import EmailCache
 from rate_limit import rate_limit_listener
 from config import CACHE_FILE, WRITE_BATCH_SIZE
@@ -69,7 +69,8 @@ class BatchWriter:
             return
         self._writing = True
         try:
-            orders = group_by_order_id(self._orders)
+            linked = link_by_thread(self._orders, thread_order_ids(self.existing_rows))
+            orders = group_by_order_id(linked)
             added, updated, skipped = self.sheets.upsert_orders(orders, self.existing_rows)
             self.cache.delete(self._ids)
         finally:

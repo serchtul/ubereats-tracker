@@ -44,13 +44,16 @@ BREAKDOWN_COLUMNS = [
 
 TRANSACTION_HEADERS = [
     "Date", "Restaurant", "Amount", "Currency", "Order ID", "Gmail Message ID", "Status",
-] + [header for header, _ in BREAKDOWN_COLUMNS] + ["Email Received", "Replaced Message IDs"]
+] + [header for header, _ in BREAKDOWN_COLUMNS] + ["Email Received", "Replaced Message IDs", "Gmail Thread ID"]
 # When the winning email arrived (UTC). Lets later runs tell whether a newly
 # fetched email is newer than the one already recorded for that order.
-COL_EMAIL_RECEIVED = len(TRANSACTION_HEADERS) - 2
+COL_EMAIL_RECEIVED = TRANSACTION_HEADERS.index("Email Received")
 # Other emails for the same order that the row's email superseded (comma-separated),
 # so they are not fetched again on every run.
-COL_REPLACED_IDS = len(TRANSACTION_HEADERS) - 1
+COL_REPLACED_IDS = TRANSACTION_HEADERS.index("Replaced Message IDs")
+# Gmail thread of the order's emails. Some update emails carry no order ID but
+# are threaded with the original receipt; this lets them find their order.
+COL_THREAD_ID = TRANSACTION_HEADERS.index("Gmail Thread ID")
 SUMMARY_HEADERS = ["Year", "Month", "Currency", "Total Amount", "Order Count", "Total Savings"]
 
 DEFAULT_CURRENCY = "MXN"

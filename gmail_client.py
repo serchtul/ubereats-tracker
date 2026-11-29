@@ -87,6 +87,7 @@ def _extract_email_data(msg: dict) -> dict[str, Any]:
 
     return {
         "message_id": msg["id"],
+        "thread_id": msg.get("threadId", ""),
         "subject": headers.get("Subject", ""),
         "date_header": headers.get("Date", ""),
         "content_language": headers.get("Content-Language", headers.get("Accept-Language", "")),

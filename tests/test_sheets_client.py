@@ -8,7 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from models import Order  # noqa: E402
 from models import Breakdown, STATUS_CANCELED  # noqa: E402
-from config import BREAKDOWN_COLUMNS, COL_REPLACED_IDS, COL_SAVINGS  # noqa: E402
+from config import (  # noqa: E402
+    BREAKDOWN_COLUMNS, COL_EMAIL_RECEIVED, COL_REPLACED_IDS, COL_SAVINGS, COL_THREAD_ID,
+)
 from email_parser import group_by_order_id  # noqa: E402
 from sheets_client import (  # noqa: E402
     SheetsClient, apply_plan, as_read_back, known_message_ids, order_to_row, plan_upsert,
@@ -94,9 +96,10 @@ class PlanUpsertTest(unittest.TestCase):
     def test_row_cells(self):
         row = order_to_row(order("order-a", "msg-a"))
         self.assertEqual(row[:7], ["2026-01-10 13:15:00", "Café Prueba (Centro)", 100.0, "MXN", "order-a", "'msg-a", "Completed"])
-        self.assertTrue(all(cell == "" for cell in row[7:-2]))
-        self.assertEqual(row[-2], "'2026-01-10T21:30:00+00:00")
-        self.assertEqual(row[-1], "")  # no replaced emails
+        self.assertTrue(all(cell == "" for cell in row[7:COL_EMAIL_RECEIVED]))
+        self.assertEqual(row[COL_EMAIL_RECEIVED], "'2026-01-10T21:30:00+00:00")
+        self.assertEqual(row[COL_REPLACED_IDS], "")  # no replaced emails
+        self.assertEqual(row[COL_THREAD_ID], "")     # no thread recorded
 
 
 class FakeSheet:
@@ -184,9 +187,9 @@ class UpsertRequestCountTest(unittest.TestCase):
         writes = self.calls(api.values().batchUpdate)
         self.assertEqual(len(writes), 1)
         data = writes[0].kwargs["body"]["data"]
-        self.assertTrue(data[0]["range"].endswith("!A3:S502"))   # new rows right after row 2
+        self.assertTrue(data[0]["range"].endswith("!A3:T502"))   # new rows right after row 2
         self.assertEqual(len(data[0]["values"]), 500)
-        self.assertTrue(data[1]["range"].endswith("!A2:S2"))     # updated row
+        self.assertTrue(data[1]["range"].endswith("!A2:T2"))     # updated row
         api.values().append.assert_not_called()                  # append isn't safe to retry
         self.assertEqual(self.calls(api.batchUpdate), [])        # 1,000 rows is enough
 
@@ -200,7 +203,7 @@ class UpsertRequestCountTest(unittest.TestCase):
         props = grow[0].kwargs["body"]["requests"][0]["updateSheetProperties"]
         self.assertEqual(props["properties"], {"sheetId": 3, "gridProperties": {"rowCount": 1004}})
         data = self.calls(api.values().batchUpdate)[0].kwargs["body"]["data"]
-        self.assertTrue(data[0]["range"].endswith("!A1000:S1004"))
+        self.assertTrue(data[0]["range"].endswith("!A1000:T1004"))
 
     def test_nothing_new_makes_no_writes(self):
         client, api = self.make_client([HEADER, ["2026-01-01", "x", "1", "MXN", "order-0", "msg-0"]])

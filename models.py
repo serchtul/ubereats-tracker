@@ -19,6 +19,7 @@ class Order:
     breakdown: "Breakdown" = field(default_factory=lambda: Breakdown())
     # Other emails for this order that this one superseded (older receipts/updates)
     replaced_message_ids: frozenset[str] = frozenset()
+    thread_id: str = ""     # Gmail thread; links update emails that lack an order ID
 
 
 @dataclass

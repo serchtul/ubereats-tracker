@@ -102,7 +102,7 @@ After `Status` come the price-detail columns. A blank cell means the email didn'
 - Running the tool multiple times will **never duplicate rows**.
 - Orders are keyed by the `xid…` order ID in each receipt's footer, so a tip receipt and a later price-adjustment email update the **same row** with the newest amount. The row keeps the original order date.
 - A cancellation email always wins over other emails for the same order.
-- Emails already recorded in the sheet (by `Gmail Message ID`) are not fetched again, so later runs only download new emails. The last column, `Email Received`, records when the winning email arrived: a row is only replaced by a newer email or a cancellation, and a canceled row is never replaced. `Replaced Message IDs` lists the order's other emails that the row's email superseded, so those aren't fetched again either.
+- Emails already recorded in the sheet (by `Gmail Message ID`) are not fetched again, so later runs only download new emails. The last column, `Email Received`, records when the winning email arrived: a row is only replaced by a newer email or a cancellation, and a canceled row is never replaced. `Replaced Message IDs` lists the order's other emails that the row's email superseded, so those aren't fetched again either. Some update emails carry no order ID; they're matched to their order through their Gmail thread (`Gmail Thread ID` column), when the thread holds exactly one order.
 - The tool reports: `X added, Y updated (tip/price change or cancellation), Z skipped`
 
 ---

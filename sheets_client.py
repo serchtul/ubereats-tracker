@@ -6,6 +6,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
+from email_parser import has_order_id
 from models import Breakdown, Order, STATUS_CANCELED
 from config import (
     SHEET_TRANSACTIONS,
@@ -23,6 +24,7 @@ from config import (
     BREAKDOWN_COLUMNS,
     COL_EMAIL_RECEIVED,
     COL_REPLACED_IDS,
+    COL_THREAD_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -211,6 +213,7 @@ def order_to_row(order: Order) -> list:
     ] + [
         _text(_utc(order.email_date).isoformat(timespec="seconds")),
         _ids_cell(order.replaced_message_ids),
+        _text(order.thread_id) if order.thread_id else "",
     ]
 
 
@@ -263,6 +266,16 @@ def known_message_ids(rows: list[list]) -> set[str]:
             ids.add(row[COL_MESSAGE_ID].lstrip("'"))
         ids |= _row_replaced_ids(row)
     return ids
+
+
+def thread_order_ids(rows: list[list]) -> dict[str, set[str]]:
+    """Gmail thread ID -> order IDs recorded for it (row 0 is the header)."""
+    result: dict[str, set[str]] = {}
+    for row in rows[1:]:
+        thread, order_id = _cell(row, COL_THREAD_ID).lstrip("'"), _cell(row, COL_ORDER_ID)
+        if thread and has_order_id(order_id):
+            result.setdefault(thread, set()).add(order_id)
+    return result
 
 
 @dataclass
