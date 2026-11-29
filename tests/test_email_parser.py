@@ -175,6 +175,26 @@ class IsoCurrencyTest(unittest.TestCase):
         self.assertEqual(es("receipt_es_current", "m").currency, "MXN")
 
 
+class SpanishUpdateTest(unittest.TestCase):
+    def test_name_with_periods_is_kept_whole(self):
+        o = es("receipt_es_dotted_name", "m-dot")
+        self.assertEqual(o.restaurant, "Burger St. Ficticio Jr. (Centro)")
+        self.assertEqual((o.amount, o.status), (310.00, STATUS_COMPLETED))
+
+    def test_spanish_price_update(self):
+        with self.assertLogs("email_parser", "WARNING"):       # no xid in this layout
+            o = es("update_es_no_xid", "m-upd")
+        self.assertEqual(o.restaurant, "Burger St. Ficticio Jr. (Centro)")
+        self.assertEqual((o.amount, o.status), (270.00, STATUS_ADJUSTED))
+        self.assertEqual((o.breakdown.paid_card, o.breakdown.paid_uber_credits), (310.00, -40.00))
+
+    def test_total_actualizado_wins_and_total_anterior_is_ignored(self):
+        from email_parser import _extract_amount
+        flat = "Total anterior $310.00 Total $999.99 Total actualizado $270.00"
+        self.assertEqual(_extract_amount(flat), (270.00, "$"))
+        self.assertEqual(_extract_amount("Total anterior $310.00 Total $280.00"), (280.00, "$"))
+
+
 class MergeAcrossEmailsTest(unittest.TestCase):
     def test_refund_keeps_savings_from_receipt(self):
         merged = group_by_order_id([tip_receipt(), refund_adjustment()])[0]

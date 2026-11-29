@@ -29,6 +29,16 @@ _RESTAURANT_PATTERNS = [
     re.compile(r"Tu .+? de (.+?)(?:\s*[-–]\s*Recibo|\s*\||$)", re.IGNORECASE),
 ]
 
+# The receipt sentence ("Este es el recibo de Burger St. Ficticio Jr. (Centro).") sits in its own
+# table cell, i.e. on its own line of the extracted text, so on a line the name
+# runs to the end of the line. That keeps periods inside names ("Burger St. Ficticio Jr.",
+# "St. Louis") which the sentence-boundary patterns above would cut at.
+_LINE_END = r"(?:\.|\s+(?:has been|was|ha sido|fue)\b.*)?$"
+_RESTAURANT_LINE_PATTERNS = [
+    re.compile(prefix + r"(.+?)" + _LINE_END, re.IGNORECASE)
+    for prefix in (r"receipt for ", r"canceled by ", r"order from ", r"recibo de ", r"cancelado por ", r"pedido de ")
+]
+
 _RE_UBER_EATS_SUFFIX = re.compile(r"\s+(?:y de|and(?: from)?)\s+Uber Eats$", re.IGNORECASE)
 
 # "<prev word> Total <currency><amount>", e.g. "New Total MX$15.50".
@@ -37,12 +47,13 @@ _RE_UBER_EATS_SUFFIX = re.compile(r"\s+(?:y de|and(?: from)?)\s+Uber Eats$", re.
 # ISO code ("CAD 42.50", seen on receipts for orders outside Mexico).
 _CURRENCY = r"(?:MX\$|US\$|CA\$|\$|€|£|(?:CAD|USD|MXN|EUR|GBP)\s?)"
 
+# Spanish puts the qualifier after: "Total anterior" / "Total actualizado".
 _RE_TOTAL = re.compile(
-    r"(?:(\w+)\s+)?\bTotal\b(?:\s+del\s+pedido)?\s*:?\s*(" + _CURRENCY + r")?\s*([\d,]+\.\d{2})",
+    r"(?:(\w+)\s+)?\bTotal\b(?:\s+(del pedido|anterior|actualizado|nuevo))?\s*:?\s*(" + _CURRENCY + r")?\s*([\d,]+\.\d{2})",
     re.IGNORECASE,
 )
-_SKIP_TOTAL_PREFIXES = {"previous", "anterior"}
-_FINAL_TOTAL_PREFIXES = {"new", "nuevo"}
+_SKIP_TOTAL_QUALIFIERS = {"previous", "anterior"}
+_FINAL_TOTAL_QUALIFIERS = {"new", "nuevo", "actualizado"}
 
 # Order identifiers
 _RE_XID = re.compile(r"\bxid([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
@@ -108,7 +119,7 @@ _RE_CANCELED = re.compile(
     re.IGNORECASE,
 )
 _RE_ADJUSTED = re.compile(
-    r"\bRefunded\b|\brefund has been applied\b|\badjusted the total\b|\breembolsad[oa]\b|\bajustamos el total\b",
+    r"\bRefunded\b|\brefund has been applied\b|\badjusted the total\b|\breembolsad[oa]\b|\bajustamos el total\b|\bactualizamos el recibo\b",
     re.IGNORECASE,
 )
 
@@ -147,7 +158,13 @@ def _parse(email_data: dict) -> Order | None:
 
     status = _detect_status(subject, flat)
 
-    restaurant = _extract_restaurant(_flatten(subject)) or _extract_restaurant(flat)
+    lines = [line for line in (_flatten(l) for l in text.split("\n")) if line]
+    restaurant = (
+        _extract_restaurant_from_lines([_flatten(subject)])
+        or _extract_restaurant_from_lines(lines)
+        or _extract_restaurant(_flatten(subject))
+        or _extract_restaurant(flat)
+    )
     if not restaurant:
         logger.warning(f"No restaurant found in message {message_id} (subject: {subject!r})")
         return None
@@ -191,6 +208,17 @@ def _detect_status(subject: str, flat: str) -> str:
     return STATUS_COMPLETED
 
 
+def _extract_restaurant_from_lines(lines: list[str]) -> str | None:
+    for pattern in _RESTAURANT_LINE_PATTERNS:
+        for line in lines:
+            m = pattern.search(line)
+            if m:
+                name = _RE_UBER_EATS_SUFFIX.sub("", m.group(1)).strip()
+                if name:
+                    return name
+    return None
+
+
 def _extract_restaurant(text: str) -> str | None:
     for pattern in _RESTAURANT_PATTERNS:
         m = pattern.search(text)
@@ -205,20 +233,21 @@ def _extract_restaurant(text: str) -> str | None:
 def _extract_amount(flat: str) -> tuple[float, str | None] | None:
     """Return (amount, currency_symbol) of the order's final total.
 
-    Prefers "New Total" (price adjustments), ignores "Previous Total",
+    Prefers "New Total" / "Total actualizado" (price adjustments), ignores
+    "Previous Total" / "Total anterior",
     otherwise takes the first "Total" in the email.
     """
     first = None
     for m in _RE_TOTAL.finditer(flat):
-        prefix = (m.group(1) or "").lower()
-        if prefix in _SKIP_TOTAL_PREFIXES:
+        qualifiers = {(m.group(1) or "").lower(), (m.group(2) or "").lower()}
+        if qualifiers & _SKIP_TOTAL_QUALIFIERS:
             continue
         try:
-            value = float(m.group(3).replace(",", ""))
+            value = float(m.group(4).replace(",", ""))
         except ValueError:
             continue
-        candidate = (value, m.group(2))
-        if prefix in _FINAL_TOTAL_PREFIXES:
+        candidate = (value, m.group(3))
+        if qualifiers & _FINAL_TOTAL_QUALIFIERS:
             return candidate
         if first is None:
             first = candidate
