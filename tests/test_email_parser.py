@@ -168,6 +168,13 @@ class MergeAcrossEmailsTest(unittest.TestCase):
         self.assertEqual(merged.breakdown.paid_card, 200.00)    # payments: refund email's set
         self.assertEqual(merged.breakdown.paid_uber_credits, -184.50)
 
+    def test_replaced_ids_exclude_the_winning_email(self):
+        merged = group_by_order_id([tip_receipt(), refund_adjustment()])[0]
+        self.assertEqual(merged.message_id, "msg-refund")
+        self.assertEqual(merged.replaced_message_ids, frozenset({"msg-tip"}))
+        single = group_by_order_id([tip_receipt()])[0]
+        self.assertEqual(single.replaced_message_ids, frozenset())
+
     def test_payments_are_not_mixed_between_emails(self):
         from models import Breakdown
         newer = Breakdown(paid_uber_money=50.0)
