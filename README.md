@@ -43,6 +43,15 @@ uv sync             # creates .venv and installs dependencies from pyproject.tom
 
 ## Running
 
+Put the spreadsheet ID in a `.env` file next to `main.py` (gitignored) so you don't have to pass it every time:
+
+```bash
+cp .env.example .env    # then set SPREADSHEET_ID=...
+uv run python main.py
+```
+
+`--spreadsheet-id` overrides `.env`, and so does a `SPREADSHEET_ID` already set in your shell.
+
 ```bash
 uv run python main.py --spreadsheet-id YOUR_SPREADSHEET_ID
 ```
@@ -52,7 +61,7 @@ The first run opens a browser window for Google OAuth authorization. After compl
 ### Options
 
 ```
---spreadsheet-id   (required) Google Sheets spreadsheet ID
+--spreadsheet-id   Google Sheets spreadsheet ID (or set SPREADSHEET_ID in .env)
 --debug            Enable verbose debug logging
 --batch-size N     Write to the sheet every N fetched emails, or sooner if Gmail
                    rate limits us (default 100)

@@ -1,7 +1,10 @@
 import argparse
 import logging
+import os
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Iterable
+from dotenv import load_dotenv
 from auth import get_credentials
 from gmail_client import fetch_uber_eats_emails
 from email_parser import parse_order, group_by_order_id, has_order_id, link_by_thread
@@ -138,9 +141,15 @@ def process_in_batches(
     return totals
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None, env_file: str | None = None) -> argparse.Namespace:
+    # SPREADSHEET_ID may come from .env (next to main.py, or env_file); variables
+    # already set in the environment win over .env, and flags win over both.
+    load_dotenv(env_file or Path(__file__).resolve().with_name(".env"))
     parser = argparse.ArgumentParser(description="Uber Eats Gmail → Google Sheets tracker")
-    parser.add_argument("--spreadsheet-id", required=True, help="Google Sheets spreadsheet ID")
+    parser.add_argument(
+        "--spreadsheet-id", default=os.environ.get("SPREADSHEET_ID"),
+        help="Google Sheets spreadsheet ID (default: SPREADSHEET_ID from the environment or .env)",
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     parser.add_argument(
         "--batch-size", type=int, default=WRITE_BATCH_SIZE,
@@ -152,9 +161,17 @@ def main() -> None:
              "clearing the sheet) read them from disk instead of Gmail. For test runs; delete "
              f"{CACHE_FILE} to start fresh",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.spreadsheet_id:
+        parser.error("no spreadsheet ID: pass --spreadsheet-id or set SPREADSHEET_ID in .env")
     if args.batch_size < 1:
         parser.error("--batch-size must be at least 1")
+
+    return args
+
+
+def main() -> None:
+    args = parse_args()
 
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)

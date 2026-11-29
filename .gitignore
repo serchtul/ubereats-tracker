@@ -8,3 +8,5 @@ __pycache__/
 # Fetched email bodies awaiting processing
 email_cache.sqlite3*
 *.log
+# Local settings (spreadsheet ID)
+.env
