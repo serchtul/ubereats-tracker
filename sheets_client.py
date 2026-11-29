@@ -102,6 +102,7 @@ class SheetsClient:
         instead of one request per row, which would hit the 60 writes/min quota.
 
         existing_rows: the sheet as read earlier in this run (read again if omitted).
+        Updated in place with what was written.
         """
         if existing_rows is None:
             existing_rows = self.read_rows()
@@ -133,6 +134,9 @@ class SheetsClient:
                 body={"valueInputOption": "USER_ENTERED", "data": data},
             ).execute()
 
+        # Keep the caller's copy of the sheet current, so a later batch in the same
+        # run is planned against what's now in the sheet.
+        apply_plan(existing_rows, plan)
         return len(plan.appends), len(plan.updates), plan.skipped
 
     def _ensure_row_count(self, rows_needed: int) -> None:
@@ -318,6 +322,23 @@ def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
         order = replace(order, replaced_message_ids=frozenset(replaced))
         plan.updates.append((i + 1, order_to_row(order)))
     return plan
+
+
+def as_read_back(row: list) -> list:
+    """A written row as Sheets returns it: strings, text-marking apostrophe dropped."""
+    return [str(c)[1:] if str(c).startswith("'") else str(c) for c in row]
+
+
+def apply_plan(rows: list[list], plan: UpsertPlan) -> None:
+    """Apply a written plan to an in-memory copy of the sheet (header first)."""
+    for row in plan.appends:
+        rows.append(as_read_back(row))
+    for n, row in plan.updates:
+        rows[n - 1] = as_read_back(row)
+    for n, cell in plan.id_updates:
+        row = rows[n - 1]
+        row += [""] * (COL_REPLACED_IDS + 1 - len(row))
+        row[COL_REPLACED_IDS] = as_read_back([cell])[0]
 
 
 def summarize_transactions(rows: list[list]) -> list[list]:

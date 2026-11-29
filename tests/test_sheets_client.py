@@ -10,7 +10,9 @@ from models import Order  # noqa: E402
 from models import Breakdown, STATUS_CANCELED  # noqa: E402
 from config import BREAKDOWN_COLUMNS, COL_REPLACED_IDS, COL_SAVINGS  # noqa: E402
 from email_parser import group_by_order_id  # noqa: E402
-from sheets_client import SheetsClient, known_message_ids, order_to_row, plan_upsert  # noqa: E402
+from sheets_client import (  # noqa: E402
+    SheetsClient, apply_plan, as_read_back, known_message_ids, order_to_row, plan_upsert,
+)
 
 HEADER = ["Date"]
 
@@ -26,11 +28,6 @@ def order(order_id: str, message_id: str, amount: float = 100.0, day: int = 10, 
         order_id=order_id,
         message_id=message_id,
     )
-
-
-def as_read_back(row: list) -> list:
-    """What Sheets returns for a written row: strings, text-marking apostrophe dropped."""
-    return [str(c)[1:] if str(c).startswith("'") else str(c) for c in row]
 
 
 def recorded(o: Order) -> list:
@@ -112,15 +109,7 @@ class FakeSheet:
         """One tool run over the inbox; returns the message IDs it had to fetch."""
         skip = known_message_ids(self.rows)
         fetched = [o for o in inbox if o.message_id not in skip]
-        plan = plan_upsert(group_by_order_id(fetched), self.rows)
-        for row in plan.appends:
-            self.rows.append(as_read_back(row))
-        for n, row in plan.updates:
-            self.rows[n - 1] = as_read_back(row)
-        for n, cell in plan.id_updates:
-            row = self.rows[n - 1]
-            row += [""] * (COL_REPLACED_IDS + 1 - len(row))
-            row[COL_REPLACED_IDS] = as_read_back([cell])[0]
+        apply_plan(self.rows, plan_upsert(group_by_order_id(fetched), self.rows))
         return sorted(o.message_id for o in fetched)
 
 

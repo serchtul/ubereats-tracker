@@ -55,6 +55,11 @@ SUMMARY_HEADERS = ["Year", "Month", "Currency", "Total Amount", "Order Count", "
 
 DEFAULT_CURRENCY = "MXN"
 
+# Fetched emails are parsed and written to the sheet in batches of this many,
+# so a failure partway keeps what was already written. ~9 writes for a full
+# run of ~900 emails, well under the 60 writes/min Sheets quota.
+WRITE_BATCH_SIZE = 100
+
 # Fetched emails waiting to be written to the sheet (see email_cache.py)
 CACHE_FILE = "email_cache.sqlite3"
 
