@@ -1,6 +1,6 @@
 import base64
 import logging
-from typing import Any, Collection
+from typing import Any, Collection, Iterator
 from googleapiclient.discovery import build
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
@@ -11,9 +11,13 @@ logger = logging.getLogger(__name__)
 
 def fetch_uber_eats_emails(
     creds: Credentials, skip_message_ids: Collection[str] = ()
-) -> list[dict[str, Any]]:
-    """Fetch full Uber Eats emails, except those whose IDs are in skip_message_ids
-    (already recorded in the sheet). Listing IDs is cheap; full fetches are not."""
+) -> Iterator[dict[str, Any]]:
+    """Yield full Uber Eats emails one at a time, except those whose IDs are in
+    skip_message_ids (already recorded in the sheet).
+
+    A generator, so the caller can parse each email and drop its body before the
+    next one is fetched, instead of holding every body in memory at once.
+    """
     service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest)
     message_ids = _list_all_messages(service)
     to_fetch = [m for m in message_ids if m["id"] not in skip_message_ids]
@@ -22,17 +26,15 @@ def fetch_uber_eats_emails(
         f"{len(message_ids) - len(to_fetch)} already in the sheet, fetching {len(to_fetch)}"
     )
 
-    emails = []
     for msg_meta in to_fetch:
         try:
             msg = service.users().messages().get(
                 userId="me", id=msg_meta["id"], format="full"
             ).execute()
-            emails.append(_extract_email_data(msg))
         except Exception as e:
             logger.warning(f"Failed to fetch message {msg_meta['id']}: {e}")
-
-    return emails
+            continue
+        yield _extract_email_data(msg)
 
 
 def _list_all_messages(service) -> list[dict]:

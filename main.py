@@ -31,14 +31,16 @@ def main() -> None:
     sheets.ensure_sheets()
     existing_rows = sheets.read_rows()
 
-    # 3. Fetch new emails
+    # 3-4. Fetch new emails and parse each one as it arrives, keeping only the
+    #      small parsed Order so each email body can be freed before the next fetch
     logger.info("Fetching Uber Eats emails from Gmail...")
-    raw_emails = fetch_uber_eats_emails(creds, skip_message_ids=known_message_ids(existing_rows))
-    logger.info(f"Fetched {len(raw_emails)} emails")
-
-    # 4. Parse
-    parsed = [order for email in raw_emails if (order := parse_order(email)) is not None]
-    logger.info(f"Parsed {len(parsed)} orders ({len(raw_emails) - len(parsed)} failed/skipped)")
+    parsed = []
+    fetched = 0
+    for email in fetch_uber_eats_emails(creds, skip_message_ids=known_message_ids(existing_rows)):
+        fetched += 1
+        if (order := parse_order(email)) is not None:
+            parsed.append(order)
+    logger.info(f"Fetched {fetched} emails, parsed {len(parsed)} orders ({fetched - len(parsed)} failed/skipped)")
 
     # 5. Deduplicate: one record per order (latest email wins; cancellation always wins),
     #    then upsert. The same rules are applied against rows already in the sheet.
