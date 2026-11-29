@@ -1,0 +1,7 @@
+[tools]
+python = "3.11"
+uv = "latest"
+
+[tasks.run]
+run = "uv run python main.py"
+description = "Run the Uber Eats tracker (pass --spreadsheet-id as arg)"

@@ -1,0 +1,56 @@
+import argparse
+import logging
+from auth import get_credentials
+from gmail_client import fetch_uber_eats_emails
+from email_parser import parse_order, group_by_order_id
+from sheets_client import SheetsClient
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger(__name__)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Uber Eats Gmail → Google Sheets tracker")
+    parser.add_argument("--spreadsheet-id", required=True, help="Google Sheets spreadsheet ID")
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    args = parser.parse_args()
+
+    if args.debug:
+        logging.getLogger().setLevel(logging.DEBUG)
+
+    # 1. Authenticate
+    logger.info("Authenticating with Google...")
+    creds = get_credentials()
+
+    # 2. Fetch emails
+    logger.info("Fetching Uber Eats emails from Gmail...")
+    raw_emails = fetch_uber_eats_emails(creds)
+    logger.info(f"Fetched {len(raw_emails)} emails")
+
+    # 3. Parse
+    parsed = [order for email in raw_emails if (order := parse_order(email)) is not None]
+    logger.info(f"Parsed {len(parsed)} orders ({len(raw_emails) - len(parsed)} failed/skipped)")
+
+    # 4. Deduplicate: one record per order (latest email wins; cancellation always wins)
+    orders = group_by_order_id(parsed)
+    logger.info(f"After dedup: {len(orders)} unique orders")
+
+    # 5. Upsert into Google Sheets
+    sheets = SheetsClient(creds, args.spreadsheet_id)
+    sheets.ensure_sheets()
+
+    added, updated, skipped = sheets.upsert_orders(orders)
+
+    # 6. Rebuild monthly summary
+    sheets.rebuild_monthly_summary()
+
+    # 7. Report
+    print(f"\nDone: {added} added, {updated} updated (tip/price change or cancellation), {skipped} skipped")
+
+
+if __name__ == "__main__":
+    main()

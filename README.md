@@ -1,0 +1,113 @@
+# Uber Eats Gmail → Google Sheets Tracker
+
+Reads Uber Eats receipt emails (English + Spanish) from Gmail and populates a Google Sheet with transactions and monthly summaries. Idempotent — safe to run multiple times.
+
+---
+
+## Google Cloud Setup
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and create a new project.
+
+2. **Enable APIs**: APIs & Services → Library → search and enable:
+   - **Gmail API**
+   - **Google Sheets API**
+
+3. **Create credentials**: Credentials → Create Credentials → OAuth client ID → **Desktop app** → Download JSON → rename to `credentials.json` and place in this directory.
+
+4. **OAuth consent screen**: OAuth consent screen → External → add your Google email as a test user → add scopes:
+   - `https://www.googleapis.com/auth/gmail.readonly`
+   - `https://www.googleapis.com/auth/spreadsheets`
+
+5. **Create a Google Sheet**: Go to [sheets.google.com](https://sheets.google.com), create a blank sheet, and copy the spreadsheet ID from the URL:
+   ```
+   https://docs.google.com/spreadsheets/d/SPREADSHEET_ID_HERE/edit
+   ```
+
+---
+
+## Local Setup
+
+### Prerequisites
+
+- [mise](https://mise.jdx.dev/) for Python version management
+- [uv](https://docs.astral.sh/uv/) for dependency management
+
+### Install
+
+```bash
+mise install        # installs Python version from .mise.toml / mise defaults
+uv sync             # creates .venv and installs dependencies from pyproject.toml
+```
+
+---
+
+## Running
+
+```bash
+uv run python main.py --spreadsheet-id YOUR_SPREADSHEET_ID
+```
+
+The first run opens a browser window for Google OAuth authorization. After completing the flow, a `token.json` is saved and subsequent runs are fully headless.
+
+### Options
+
+```
+--spreadsheet-id   (required) Google Sheets spreadsheet ID
+--debug            Enable verbose debug logging
+```
+
+### Using mise tasks
+
+```bash
+mise run -- --spreadsheet-id YOUR_SPREADSHEET_ID
+```
+
+---
+
+## Output
+
+The tool creates two tabs in your spreadsheet:
+
+### Transactions
+
+| Date | Restaurant | Amount | Currency | Order ID | Gmail Message ID | Status |
+|------|------------|--------|----------|----------|-----------------|--------|
+| 2026-03-15 14:22:00 | Example Diner | 245.50 | MXN | 1111…5555 | 18e4f... | Completed |
+
+`Status` is one of:
+- **Completed**: a normal receipt (including receipts sent after adding a tip).
+- **Adjusted**: Uber changed the price after the fact (refund / partial refund). `Amount` is the new total.
+- **Canceled**: the order was canceled. `Amount` is 0 and the order is left out of the Monthly Summary.
+
+### Monthly Summary
+
+| Year | Month | Currency | Total Amount | Order Count |
+|------|-------|----------|--------------|-------------|
+| 2026 | 03 | MXN | 1842.75 | 9 |
+
+---
+
+## Idempotency
+
+- Running the tool multiple times will **never duplicate rows**.
+- Orders are keyed by the `xid…` order ID in each receipt's footer, so a tip receipt and a later price-adjustment email update the **same row** with the newest amount. The row keeps the original order date.
+- A cancellation email always wins over other emails for the same order.
+- The tool reports: `X added, Y updated (tip/price change or cancellation), Z skipped`
+
+---
+
+## Currency Handling
+
+- `MX$` → `MXN`, `US$` → `USD`; emails with only `$` → defaults to `MXN`
+- Emails with explicit `USD`, `EUR`, `GBP`, or `MXN` → uses that currency
+- The `Currency` column always shows the detected code
+
+---
+
+## Tests
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+Fixtures in `tests/fixtures/` are trimmed copies of real email layouts with all data replaced by dummy values.
