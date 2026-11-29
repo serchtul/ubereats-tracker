@@ -56,6 +56,9 @@ The first run opens a browser window for Google OAuth authorization. After compl
 --debug            Enable verbose debug logging
 --batch-size N     Write to the sheet every N fetched emails, or sooner if Gmail
                    rate limits us (default 100)
+--keep-cache       Keep fetched emails in email_cache.sqlite3 after writing them,
+                   so test runs (e.g. after clearing the sheet) read them from
+                   disk instead of Gmail. Delete the file to start fresh
 ```
 
 ### Using mise tasks

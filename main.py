@@ -46,11 +46,19 @@ class BatchWriter:
     writing the update as its own order.
     """
 
-    def __init__(self, sheets: SheetsClient, existing_rows: list[list], cache: EmailCache, batch_size: int):
+    def __init__(
+        self,
+        sheets: SheetsClient,
+        existing_rows: list[list],
+        cache: EmailCache,
+        batch_size: int,
+        keep_cache: bool = False,
+    ):
         self.sheets = sheets
         self.existing_rows = existing_rows
         self.cache = cache
         self.batch_size = batch_size
+        self.keep_cache = keep_cache    # leave written emails in the cache (test runs)
         self.totals = Totals()
         self._ids: list[str] = []
         self._orders = []
@@ -88,7 +96,8 @@ class BatchWriter:
         try:
             linked = link_by_thread(orders, thread_order_ids(self.existing_rows))
             added, updated, skipped = self.sheets.upsert_orders(group_by_order_id(linked), self.existing_rows)
-            self.cache.delete(ids)
+            if not self.keep_cache:
+                self.cache.delete(ids)
         finally:
             self._writing = False
         self.totals.added += added
@@ -112,9 +121,10 @@ def process_in_batches(
     existing_rows: list[list],
     cache: EmailCache,
     batch_size: int,
+    keep_cache: bool = False,
 ) -> Totals:
     """Parse emails as they arrive and write them to the sheet in batches (see BatchWriter)."""
-    writer = BatchWriter(sheets, existing_rows, cache, batch_size)
+    writer = BatchWriter(sheets, existing_rows, cache, batch_size, keep_cache=keep_cache)
     with rate_limit_listener(writer.on_rate_limit):
         for email in emails:
             writer.add(email)
@@ -135,6 +145,12 @@ def main() -> None:
     parser.add_argument(
         "--batch-size", type=int, default=WRITE_BATCH_SIZE,
         help=f"Write to the sheet every N fetched emails, or sooner if Gmail rate limits us (default {WRITE_BATCH_SIZE})",
+    )
+    parser.add_argument(
+        "--keep-cache", action="store_true",
+        help="Keep fetched emails in the local cache after writing them, so later runs (e.g. after "
+             "clearing the sheet) read them from disk instead of Gmail. For test runs; delete "
+             f"{CACHE_FILE} to start fresh",
     )
     args = parser.parse_args()
     if args.batch_size < 1:
@@ -157,8 +173,11 @@ def main() -> None:
     #      written, so a run that fails partway doesn't download them again.
     logger.info("Fetching Uber Eats emails from Gmail...")
     with EmailCache(CACHE_FILE) as cache:
-        emails = fetch_uber_eats_emails(creds, skip_message_ids=known_message_ids(existing_rows), cache=cache)
-        totals = process_in_batches(emails, sheets, existing_rows, cache, args.batch_size)
+        emails = fetch_uber_eats_emails(
+            creds, skip_message_ids=known_message_ids(existing_rows), cache=cache,
+            purge_recorded=not args.keep_cache,
+        )
+        totals = process_in_batches(emails, sheets, existing_rows, cache, args.batch_size, keep_cache=args.keep_cache)
     added, updated, skipped = totals.added, totals.updated, totals.skipped
 
     # 6. Rebuild monthly summary

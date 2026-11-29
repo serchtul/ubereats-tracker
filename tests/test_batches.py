@@ -136,6 +136,16 @@ class ProcessInBatchesTest(unittest.TestCase):
         writer.on_rate_limit("Gmail", 60.0)
         self.assertEqual(writer.sheets.writes, 1)
 
+    def test_keep_cache_leaves_written_emails_cached(self):
+        emails = [email(f"m{i}", f"order-{i}", 100.0, 10) for i in range(3)]
+        for e in emails:
+            self.cache.put({"message_id": e["message_id"]})
+        rows = [HEADER]
+        with self.assertLogs("main", "INFO"):
+            main.process_in_batches(iter(emails), FakeSheets(), rows, self.cache, batch_size=2, keep_cache=True)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(self.cache.message_ids(), {"m0", "m1", "m2"})
+
     def test_failed_write_keeps_that_batch_cached(self):
         emails = [email(f"m{i}", f"order-{i}", 100.0, 10) for i in range(4)]
         rows = [HEADER]

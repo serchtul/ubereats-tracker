@@ -73,5 +73,21 @@ class FetchWithCacheTest(unittest.TestCase):
         self.assertNotIn("m1", self.cache.message_ids())
 
 
+    def test_keep_cache_does_not_purge_recorded_emails(self):
+        self.cache.put(email("m1"))
+        with mock.patch.object(gmail_client, "build", return_value=self.service):
+            emails = list(gmail_client.fetch_uber_eats_emails(
+                None, skip_message_ids={"m1"}, cache=self.cache, purge_recorded=False))
+        self.assertIn("m1", self.cache.message_ids())             # kept for a later run
+        self.assertNotIn("m1", [e["message_id"] for e in emails])  # but not reprocessed: it's in the sheet
+
+    def test_cleared_sheet_rereads_everything_from_cache(self):
+        _, first_fetch = self.run_fetch()                  # first run: all from Gmail
+        self.assertEqual(first_fetch, ["m1", "m2", "m3", "m4"])
+        emails, fetched = self.run_fetch()                 # sheet cleared, cache kept
+        self.assertEqual(fetched, [])
+        self.assertEqual(len(emails), 4)
+
+
 if __name__ == "__main__":
     unittest.main()

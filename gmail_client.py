@@ -14,6 +14,7 @@ def fetch_uber_eats_emails(
     creds: Credentials,
     skip_message_ids: Collection[str] = (),
     cache: EmailCache | None = None,
+    purge_recorded: bool = True,
 ) -> Iterator[dict[str, Any]]:
     """Yield full Uber Eats emails one at a time, except those whose IDs are in
     skip_message_ids (already recorded in the sheet).
@@ -23,7 +24,9 @@ def fetch_uber_eats_emails(
 
     With a cache, emails left over from an interrupted run are read from it
     instead of Gmail, and each newly fetched email is saved to it. The caller
-    deletes entries once they're written to the sheet.
+    deletes entries once they're written to the sheet; cached emails that are
+    already in the sheet are purged here, unless purge_recorded is False
+    (--keep-cache).
     """
     service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest, cache_discovery=False)
     message_ids = _list_all_messages(service)
@@ -33,7 +36,7 @@ def fetch_uber_eats_emails(
     if cache is not None:
         cached_ids = cache.message_ids()
         stale = cached_ids & set(skip_message_ids)   # written to the sheet, cleanup missed
-        if stale:
+        if stale and purge_recorded:
             cache.delete(stale)
             cached_ids -= stale
     from_cache = sum(1 for m in to_fetch if m["id"] in cached_ids)
