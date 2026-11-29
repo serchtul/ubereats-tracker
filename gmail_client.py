@@ -1,6 +1,6 @@
 import base64
 import logging
-from typing import Any
+from typing import Any, Collection
 from googleapiclient.discovery import build
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
@@ -9,13 +9,21 @@ from config import GMAIL_QUERY
 logger = logging.getLogger(__name__)
 
 
-def fetch_uber_eats_emails(creds: Credentials) -> list[dict[str, Any]]:
+def fetch_uber_eats_emails(
+    creds: Credentials, skip_message_ids: Collection[str] = ()
+) -> list[dict[str, Any]]:
+    """Fetch full Uber Eats emails, except those whose IDs are in skip_message_ids
+    (already recorded in the sheet). Listing IDs is cheap; full fetches are not."""
     service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest)
     message_ids = _list_all_messages(service)
-    logger.info(f"Found {len(message_ids)} Uber Eats emails")
+    to_fetch = [m for m in message_ids if m["id"] not in skip_message_ids]
+    logger.info(
+        f"Found {len(message_ids)} Uber Eats emails: "
+        f"{len(message_ids) - len(to_fetch)} already in the sheet, fetching {len(to_fetch)}"
+    )
 
     emails = []
-    for msg_meta in message_ids:
+    for msg_meta in to_fetch:
         try:
             msg = service.users().messages().get(
                 userId="me", id=msg_meta["id"], format="full"

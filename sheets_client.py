@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from googleapiclient.discovery import build
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
@@ -19,6 +20,7 @@ from config import (
     COL_STATUS,
     COL_SAVINGS,
     BREAKDOWN_COLUMNS,
+    COL_EMAIL_RECEIVED,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,35 +77,27 @@ class SheetsClient:
     # Read existing transactions
     # -------------------------------------------------------------------------
 
-    def read_transactions(self) -> tuple[dict[str, int], set[str], list[list]]:
-        """Return (order_id_to_row_index, message_id_set, all_rows)."""
+    def read_rows(self) -> list[list]:
+        """All Transactions values, header row included."""
         result = self._sheets_api.values().get(
             spreadsheetId=self.spreadsheet_id,
             range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
         ).execute()
-        all_rows = result.get("values", [])
-
-        order_id_to_row_index: dict[str, int] = {}
-        message_id_set: set[str] = set()
-
-        # Row 0 = headers, data starts at row 1 (sheet row 2)
-        for i, row in enumerate(all_rows[1:], start=1):
-            if len(row) > COL_ORDER_ID:
-                order_id_to_row_index[row[COL_ORDER_ID]] = i
-            if len(row) > COL_MESSAGE_ID:
-                message_id_set.add(row[COL_MESSAGE_ID])
-
-        return order_id_to_row_index, message_id_set, all_rows
+        return result.get("values", [])
 
     # -------------------------------------------------------------------------
     # Upsert
     # -------------------------------------------------------------------------
 
-    def upsert_orders(self, orders: list[Order]) -> tuple[int, int, int]:
+    def upsert_orders(self, orders: list[Order], existing_rows: list[list] | None = None) -> tuple[int, int, int]:
         """Write all changes in at most two requests (one append, one batch update),
-        instead of one request per row, which would hit the 60 writes/min quota."""
-        order_id_to_row_index, message_id_set, _ = self.read_transactions()
-        plan = plan_upsert(orders, order_id_to_row_index, message_id_set)
+        instead of one request per row, which would hit the 60 writes/min quota.
+
+        existing_rows: the sheet as read earlier in this run (read again if omitted).
+        """
+        if existing_rows is None:
+            existing_rows = self.read_rows()
+        plan = plan_upsert(orders, existing_rows)
 
         if plan.appends:
             self._sheets_api.values().append(
@@ -159,6 +153,7 @@ class SheetsClient:
 
 
 
+
 def order_to_row(order: Order) -> list:
     return [
         order.date.strftime("%Y-%m-%d %H:%M:%S"),
@@ -171,7 +166,30 @@ def order_to_row(order: Order) -> list:
     ] + [
         "" if (value := getattr(order.breakdown, name)) is None else value
         for _, name in BREAKDOWN_COLUMNS
+    ] + [
+        # Leading apostrophe keeps Sheets from turning it into a date, so it reads back verbatim.
+        "'" + _utc(order.email_date).isoformat(timespec="seconds"),
     ]
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _cell(row: list, col: int) -> str:
+    return row[col] if len(row) > col else ""
+
+
+def _row_email_received(row: list) -> datetime | None:
+    try:
+        return _utc(datetime.fromisoformat(_cell(row, COL_EMAIL_RECEIVED).lstrip("'")))
+    except ValueError:
+        return None  # rows written before this column existed
+
+
+def known_message_ids(rows: list[list]) -> set[str]:
+    """Gmail message IDs already recorded (row 0 is the header)."""
+    return {row[COL_MESSAGE_ID] for row in rows[1:] if _cell(row, COL_MESSAGE_ID)}
 
 
 @dataclass
@@ -181,25 +199,42 @@ class UpsertPlan:
     skipped: int = 0
 
 
-def plan_upsert(
-    orders: list[Order],
-    order_id_to_row_index: dict[str, int],
-    message_id_set: set[str],
-) -> UpsertPlan:
+def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
     """Decide what to write without touching the API.
 
-    row indexes are 0-based positions in the sheet's values (row 0 = headers),
-    so sheet row number = index + 1.
+    rows: the sheet's current values, header first (so sheet row number = index + 1).
+
+    Runs only fetch emails not yet in the sheet, so the "latest email wins,
+    cancellation always wins" rules are checked against the recorded row too:
+    an existing row is replaced only by a newer email or by a cancellation, and
+    a canceled row is never replaced by a non-cancellation.
     """
+    index_by_order_id = {
+        row[COL_ORDER_ID]: i for i, row in enumerate(rows) if i > 0 and _cell(row, COL_ORDER_ID)
+    }
+    recorded_messages = known_message_ids(rows)
+
     plan = UpsertPlan()
     for order in orders:
-        if order.message_id in message_id_set:
+        if order.message_id in recorded_messages:
             plan.skipped += 1
-        elif order.order_id in order_id_to_row_index:
-            plan.updates.append((order_id_to_row_index[order.order_id] + 1, order_to_row(order)))
-        else:
+            continue
+
+        i = index_by_order_id.get(order.order_id)
+        if i is None:
             plan.appends.append(order_to_row(order))
+            continue
+
+        row = rows[i]
+        if order.status != STATUS_CANCELED:
+            row_received = _row_email_received(row)
+            older = row_received is not None and _utc(order.email_date) <= row_received
+            if _cell(row, COL_STATUS) == STATUS_CANCELED or older:
+                plan.skipped += 1
+                continue
+        plan.updates.append((i + 1, order_to_row(order)))
     return plan
+
 
 def summarize_transactions(rows: list[list]) -> list[list]:
     """Aggregate transaction rows into [year, month, currency, total, count, savings].

@@ -3,7 +3,7 @@ import logging
 from auth import get_credentials
 from gmail_client import fetch_uber_eats_emails
 from email_parser import parse_order, group_by_order_id
-from sheets_client import SheetsClient
+from sheets_client import SheetsClient, known_message_ids
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,24 +26,25 @@ def main() -> None:
     logger.info("Authenticating with Google...")
     creds = get_credentials()
 
-    # 2. Fetch emails
+    # 2. Read what the sheet already has, so emails recorded there aren't fetched again
+    sheets = SheetsClient(creds, args.spreadsheet_id)
+    sheets.ensure_sheets()
+    existing_rows = sheets.read_rows()
+
+    # 3. Fetch new emails
     logger.info("Fetching Uber Eats emails from Gmail...")
-    raw_emails = fetch_uber_eats_emails(creds)
+    raw_emails = fetch_uber_eats_emails(creds, skip_message_ids=known_message_ids(existing_rows))
     logger.info(f"Fetched {len(raw_emails)} emails")
 
-    # 3. Parse
+    # 4. Parse
     parsed = [order for email in raw_emails if (order := parse_order(email)) is not None]
     logger.info(f"Parsed {len(parsed)} orders ({len(raw_emails) - len(parsed)} failed/skipped)")
 
-    # 4. Deduplicate: one record per order (latest email wins; cancellation always wins)
+    # 5. Deduplicate: one record per order (latest email wins; cancellation always wins),
+    #    then upsert. The same rules are applied against rows already in the sheet.
     orders = group_by_order_id(parsed)
     logger.info(f"After dedup: {len(orders)} unique orders")
-
-    # 5. Upsert into Google Sheets
-    sheets = SheetsClient(creds, args.spreadsheet_id)
-    sheets.ensure_sheets()
-
-    added, updated, skipped = sheets.upsert_orders(orders)
+    added, updated, skipped = sheets.upsert_orders(orders, existing_rows)
 
     # 6. Rebuild monthly summary
     sheets.rebuild_monthly_summary()

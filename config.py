@@ -44,7 +44,10 @@ BREAKDOWN_COLUMNS = [
 
 TRANSACTION_HEADERS = [
     "Date", "Restaurant", "Amount", "Currency", "Order ID", "Gmail Message ID", "Status",
-] + [header for header, _ in BREAKDOWN_COLUMNS]
+] + [header for header, _ in BREAKDOWN_COLUMNS] + ["Email Received"]
+# When the winning email arrived (UTC). Lets later runs tell whether a newly
+# fetched email is newer than the one already recorded for that order.
+COL_EMAIL_RECEIVED = len(TRANSACTION_HEADERS) - 1
 SUMMARY_HEADERS = ["Year", "Month", "Currency", "Total Amount", "Order Count", "Total Savings"]
 
 DEFAULT_CURRENCY = "MXN"
