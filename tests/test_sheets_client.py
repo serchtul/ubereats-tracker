@@ -7,7 +7,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from models import Order  # noqa: E402
-from models import STATUS_CANCELED  # noqa: E402
+from models import Breakdown, STATUS_CANCELED  # noqa: E402
+from config import BREAKDOWN_COLUMNS, COL_SAVINGS  # noqa: E402
 from sheets_client import SheetsClient, known_message_ids, order_to_row, plan_upsert  # noqa: E402
 
 HEADER = ["Date"]
@@ -69,6 +70,21 @@ class PlanUpsertTest(unittest.TestCase):
         rows = [HEADER, ["2026-01-10 13:15:00", "x", "200", "MXN", "order-a", "msg-old", "Completed"]]
         plan = plan_upsert([order("order-a", "msg-new", amount=15.5)], rows)
         self.assertEqual(len(plan.updates), 1)
+
+    def test_update_keeps_breakdown_details_from_row(self):
+        older = order("order-a", "msg-receipt", amount=200.0, day=10)
+        older.breakdown = Breakdown(savings=12.34, paid_card=200.0, tip=20.0)
+        newer = order("order-a", "msg-refund", amount=15.5, day=11)
+        newer.breakdown = Breakdown(paid_card=200.0, paid_uber_credits=-184.5)
+
+        plan = plan_upsert([newer], [HEADER, recorded(older)])
+
+        row = plan.updates[0][1]
+        cols = {name: row[COL_SAVINGS + i] for i, (_, name) in enumerate(BREAKDOWN_COLUMNS)}
+        self.assertEqual(row[2], 15.5)
+        self.assertEqual(cols["savings"], 12.34)
+        self.assertEqual(cols["tip"], 20.0)
+        self.assertEqual((cols["paid_card"], cols["paid_uber_credits"]), (200.0, -184.5))
 
     def test_known_message_ids(self):
         rows = [HEADER, recorded(order("order-a", "msg-a")), ["short row"], recorded(order("order-b", "msg-b"))]

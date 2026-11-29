@@ -1,5 +1,6 @@
 import re
 import logging
+from dataclasses import replace
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -327,5 +328,12 @@ def group_by_order_id(orders: list[Order]) -> list[Order]:
     for group in groups.values():
         canceled = [o for o in group if o.status == STATUS_CANCELED]
         pool = canceled or group
-        result.append(max(pool, key=lambda o: o.email_date))
+        winner = max(pool, key=lambda o: o.email_date)
+        if winner.status != STATUS_CANCELED:
+            breakdown = winner.breakdown
+            for older in sorted(group, key=lambda o: o.email_date, reverse=True):
+                if older is not winner:
+                    breakdown = breakdown.filled_from(older.breakdown)
+            winner = replace(winner, breakdown=breakdown)
+        result.append(winner)
     return result

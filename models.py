@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 
 STATUS_COMPLETED = "Completed"
@@ -37,3 +37,23 @@ class Breakdown:
     tip: float | None = None
     other_fees: float | None = None     # e.g. "Monto extra"
     discounts: float | None = None      # membership / promo lines, negative
+
+    def filled_from(self, older: "Breakdown") -> "Breakdown":
+        """This (newer) breakdown, with details it lacks taken from an older email.
+
+        Update emails often omit details the original receipt had (a refund
+        email has no savings line). Payments are a set: if this email lists
+        any payment, its payments replace the older ones entirely.
+        """
+        merged = {}
+        has_payments = any(getattr(self, f) is not None for f in PAYMENT_FIELDS)
+        for f in fields(self):
+            mine = getattr(self, f.name)
+            if f.name in PAYMENT_FIELDS:
+                merged[f.name] = mine if has_payments else getattr(older, f.name)
+            else:
+                merged[f.name] = mine if mine is not None else getattr(older, f.name)
+        return replace(self, **merged)
+
+
+PAYMENT_FIELDS = ("paid_card", "paid_uber_money", "paid_uber_credits")

@@ -1,11 +1,11 @@
 import logging
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from googleapiclient.discovery import build
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
-from models import Order, STATUS_CANCELED
+from models import Breakdown, Order, STATUS_CANCELED
 from config import (
     SHEET_TRANSACTIONS,
     SHEET_SUMMARY,
@@ -187,6 +187,17 @@ def _row_email_received(row: list) -> datetime | None:
         return None  # rows written before this column existed
 
 
+def _row_breakdown(row: list) -> Breakdown:
+    """Breakdown values as recorded in a sheet row (blank cells -> None)."""
+    values = {}
+    for offset, (_, name) in enumerate(BREAKDOWN_COLUMNS):
+        try:
+            values[name] = float(_cell(row, COL_SAVINGS + offset).replace(",", ""))
+        except ValueError:
+            values[name] = None
+    return Breakdown(**values)
+
+
 def known_message_ids(rows: list[list]) -> set[str]:
     """Gmail message IDs already recorded (row 0 is the header)."""
     return {row[COL_MESSAGE_ID] for row in rows[1:] if _cell(row, COL_MESSAGE_ID)}
@@ -232,6 +243,8 @@ def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
             if _cell(row, COL_STATUS) == STATUS_CANCELED or older:
                 plan.skipped += 1
                 continue
+            # Keep details the recorded email had and this one lacks (e.g. savings).
+            order = replace(order, breakdown=order.breakdown.filled_from(_row_breakdown(row)))
         plan.updates.append((i + 1, order_to_row(order)))
     return plan
 

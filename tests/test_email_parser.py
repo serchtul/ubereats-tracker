@@ -160,5 +160,34 @@ class BreakdownTest(unittest.TestCase):
         self.assertIsNone(o.breakdown.paid_card)
 
 
+class MergeAcrossEmailsTest(unittest.TestCase):
+    def test_refund_keeps_savings_from_receipt(self):
+        merged = group_by_order_id([tip_receipt(), refund_adjustment()])[0]
+        self.assertEqual(merged.amount, 15.50)                  # newest total
+        self.assertEqual(merged.breakdown.savings, 12.34)       # only the receipt had it
+        self.assertEqual(merged.breakdown.paid_card, 200.00)    # payments: refund email's set
+        self.assertEqual(merged.breakdown.paid_uber_credits, -184.50)
+
+    def test_payments_are_not_mixed_between_emails(self):
+        from models import Breakdown
+        newer = Breakdown(paid_uber_money=50.0)
+        older = Breakdown(paid_card=200.0, savings=3.0)
+        merged = newer.filled_from(older)
+        self.assertEqual((merged.paid_uber_money, merged.paid_card, merged.savings), (50.0, None, 3.0))
+
+    def test_payments_taken_from_older_when_newer_has_none(self):
+        from models import Breakdown
+        merged = Breakdown(savings=1.0).filled_from(Breakdown(paid_card=200.0, paid_uber_credits=-5.0))
+        self.assertEqual((merged.paid_card, merged.paid_uber_credits), (200.0, -5.0))
+
+    def test_canceled_order_keeps_empty_breakdown(self):
+        cancel = canceled()
+        receipt = tip_receipt()
+        receipt.order_id = cancel.order_id
+        merged = group_by_order_id([receipt, cancel])[0]
+        self.assertEqual(merged.status, STATUS_CANCELED)
+        self.assertTrue(all(v is None for v in vars(merged.breakdown).values()))
+
+
 if __name__ == "__main__":
     unittest.main()
