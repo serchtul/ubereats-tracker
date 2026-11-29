@@ -1,5 +1,6 @@
 import logging
 from collections import defaultdict
+from dataclasses import dataclass, field
 from googleapiclient.discovery import build
 from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
@@ -99,55 +100,33 @@ class SheetsClient:
     # -------------------------------------------------------------------------
 
     def upsert_orders(self, orders: list[Order]) -> tuple[int, int, int]:
+        """Write all changes in at most two requests (one append, one batch update),
+        instead of one request per row, which would hit the 60 writes/min quota."""
         order_id_to_row_index, message_id_set, _ = self.read_transactions()
-        added = updated = skipped = 0
+        plan = plan_upsert(orders, order_id_to_row_index, message_id_set)
 
-        for order in orders:
-            if order.message_id in message_id_set:
-                skipped += 1
-                continue
-            elif order.order_id in order_id_to_row_index:
-                row_index = order_id_to_row_index[order.order_id]
-                self._update_row(row_index, order)
-                updated += 1
-            else:
-                self._append_row(order)
-                added += 1
+        if plan.appends:
+            self._sheets_api.values().append(
+                spreadsheetId=self.spreadsheet_id,
+                range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
+                valueInputOption="USER_ENTERED",
+                insertDataOption="INSERT_ROWS",
+                body={"values": plan.appends},
+            ).execute()
 
-        return added, updated, skipped
+        if plan.updates:
+            self._sheets_api.values().batchUpdate(
+                spreadsheetId=self.spreadsheet_id,
+                body={
+                    "valueInputOption": "USER_ENTERED",
+                    "data": [
+                        {"range": f"'{SHEET_TRANSACTIONS}'!A{n}:{_LAST_COL}{n}", "values": [row]}
+                        for n, row in plan.updates
+                    ],
+                },
+            ).execute()
 
-    def _order_to_row(self, order: Order) -> list:
-        return [
-            order.date.strftime("%Y-%m-%d %H:%M:%S"),
-            order.restaurant,
-            order.amount,
-            order.currency,
-            order.order_id,
-            order.message_id,
-            order.status,
-        ] + [
-            "" if (value := getattr(order.breakdown, name)) is None else value
-            for _, name in BREAKDOWN_COLUMNS
-        ]
-
-    def _append_row(self, order: Order) -> None:
-        self._sheets_api.values().append(
-            spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_TRANSACTIONS}'!A:{_LAST_COL}",
-            valueInputOption="USER_ENTERED",
-            insertDataOption="INSERT_ROWS",
-            body={"values": [self._order_to_row(order)]},
-        ).execute()
-
-    def _update_row(self, row_index: int, order: Order) -> None:
-        # row_index is 0-based within all_rows; sheet row = row_index + 1 (1-based)
-        sheet_row = row_index + 1
-        self._sheets_api.values().update(
-            spreadsheetId=self.spreadsheet_id,
-            range=f"'{SHEET_TRANSACTIONS}'!A{sheet_row}:{_LAST_COL}{sheet_row}",
-            valueInputOption="USER_ENTERED",
-            body={"values": [self._order_to_row(order)]},
-        ).execute()
+        return len(plan.appends), len(plan.updates), plan.skipped
 
     # -------------------------------------------------------------------------
     # Monthly Summary
@@ -178,6 +157,49 @@ class SheetsClient:
 
         logger.info(f"Monthly summary rebuilt: {len(summary_rows)} rows")
 
+
+
+def order_to_row(order: Order) -> list:
+    return [
+        order.date.strftime("%Y-%m-%d %H:%M:%S"),
+        order.restaurant,
+        order.amount,
+        order.currency,
+        order.order_id,
+        order.message_id,
+        order.status,
+    ] + [
+        "" if (value := getattr(order.breakdown, name)) is None else value
+        for _, name in BREAKDOWN_COLUMNS
+    ]
+
+
+@dataclass
+class UpsertPlan:
+    appends: list[list] = field(default_factory=list)              # rows to add at the bottom
+    updates: list[tuple[int, list]] = field(default_factory=list)  # (1-based sheet row, row)
+    skipped: int = 0
+
+
+def plan_upsert(
+    orders: list[Order],
+    order_id_to_row_index: dict[str, int],
+    message_id_set: set[str],
+) -> UpsertPlan:
+    """Decide what to write without touching the API.
+
+    row indexes are 0-based positions in the sheet's values (row 0 = headers),
+    so sheet row number = index + 1.
+    """
+    plan = UpsertPlan()
+    for order in orders:
+        if order.message_id in message_id_set:
+            plan.skipped += 1
+        elif order.order_id in order_id_to_row_index:
+            plan.updates.append((order_id_to_row_index[order.order_id] + 1, order_to_row(order)))
+        else:
+            plan.appends.append(order_to_row(order))
+    return plan
 
 def summarize_transactions(rows: list[list]) -> list[list]:
     """Aggregate transaction rows into [year, month, currency, total, count, savings].
