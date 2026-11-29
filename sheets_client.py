@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
 from googleapiclient.discovery import build
+from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
 from models import Order, STATUS_CANCELED
 from config import (
@@ -27,7 +28,7 @@ _SUMMARY_LAST_COL = chr(ord("A") + len(SUMMARY_HEADERS) - 1)
 
 class SheetsClient:
     def __init__(self, creds: Credentials, spreadsheet_id: str):
-        self.service = build("sheets", "v4", credentials=creds)
+        self.service = build("sheets", "v4", credentials=creds, requestBuilder=RateLimitedHttpRequest)
         self.spreadsheet_id = spreadsheet_id
         self._sheets_api = self.service.spreadsheets()
 

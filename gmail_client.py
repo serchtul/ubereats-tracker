@@ -2,6 +2,7 @@ import base64
 import logging
 from typing import Any
 from googleapiclient.discovery import build
+from rate_limit import RateLimitedHttpRequest
 from google.oauth2.credentials import Credentials
 from config import GMAIL_QUERY
 
@@ -9,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 
 def fetch_uber_eats_emails(creds: Credentials) -> list[dict[str, Any]]:
-    service = build("gmail", "v1", credentials=creds)
+    service = build("gmail", "v1", credentials=creds, requestBuilder=RateLimitedHttpRequest)
     message_ids = _list_all_messages(service)
     logger.info(f"Found {len(message_ids)} Uber Eats emails")
 

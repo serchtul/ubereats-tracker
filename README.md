@@ -112,6 +112,16 @@ After `Status` come the price-detail columns. A blank cell means the email didn'
 
 ---
 
+## Gmail search and rate limits
+
+- Only Uber Eats order emails are fetched (receipts, tip receipts, price adjustments, cancellations), by subject. Rides, Uber Money top-ups and promos from the same sender are skipped. The query is `GMAIL_QUERY` in `config.py`.
+- If Gmail or Sheets returns a rate-limit error (HTTP 429, or 403 `rateLimitExceeded`), the tool logs it, waits (the server's `Retry-After`, otherwise 60s, doubling up to 5 min) and retries, up to 6 times per request:
+  ```
+  [WARNING] Sheets API rate limit hit (HTTP 429); waiting 60s before retry 1/6
+  ```
+
+---
+
 ## Tests
 
 ```bash

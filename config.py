@@ -3,7 +3,16 @@ SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
 ]
 
-GMAIL_QUERY = "from:uber.receipts@uber.com OR from:noreply@uber.com"
+# Uber sends rides, Eats, Uber Money top-ups and promos from the same address,
+# so filter on the subjects Eats order emails use:
+#   receipts, tip receipts and price adjustments: "Your Saturday afternoon order with Uber Eats",
+#                                                 "Tu pedido con Uber Eats del lunes por la tarde"
+#   cancellations: "Your order from <restaurant> has been canceled" (Spanish forms unverified)
+GMAIL_QUERY = (
+    "from:(noreply@uber.com OR uber.receipts@uber.com) "
+    'subject:("order with Uber Eats" OR "pedido con Uber Eats" '
+    'OR "has been canceled" OR "has been cancelled" OR "ha sido cancelado" OR "fue cancelado")'
+)
 
 SHEET_TRANSACTIONS = "Transactions"
 SHEET_SUMMARY = "Monthly Summary"
