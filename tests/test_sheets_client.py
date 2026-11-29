@@ -8,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from models import Order  # noqa: E402
 from models import Breakdown, STATUS_CANCELED  # noqa: E402
-from config import BREAKDOWN_COLUMNS, COL_SAVINGS  # noqa: E402
+from config import BREAKDOWN_COLUMNS, COL_REPLACED_IDS, COL_SAVINGS  # noqa: E402
+from email_parser import group_by_order_id  # noqa: E402
 from sheets_client import SheetsClient, known_message_ids, order_to_row, plan_upsert  # noqa: E402
 
 HEADER = ["Date"]
@@ -27,11 +28,14 @@ def order(order_id: str, message_id: str, amount: float = 100.0, day: int = 10, 
     )
 
 
+def as_read_back(row: list) -> list:
+    """What Sheets returns for a written row: strings, text-marking apostrophe dropped."""
+    return [str(c)[1:] if str(c).startswith("'") else str(c) for c in row]
+
+
 def recorded(o: Order) -> list:
-    """The row the sheet returns for an order written earlier (apostrophe stripped)."""
-    row = order_to_row(o)
-    row[-1] = row[-1].lstrip("'")
-    return [str(c) for c in row]
+    """The row the sheet returns for an order written earlier."""
+    return as_read_back(order_to_row(o))
 
 
 class PlanUpsertTest(unittest.TestCase):
@@ -48,7 +52,7 @@ class PlanUpsertTest(unittest.TestCase):
         self.assertEqual([r[4] for r in plan.appends], ["order-c", "order-d"])
         self.assertEqual(len(plan.updates), 1)
         sheet_row, row = plan.updates[0]
-        self.assertEqual((sheet_row, row[2], row[5]), (3, 15.5, "msg-b2"))
+        self.assertEqual((sheet_row, row[2], row[5]), (3, 15.5, "'msg-b2"))
 
     def test_older_email_does_not_overwrite_newer_row(self):
         rows = [HEADER, recorded(order("order-a", "msg-refund", amount=15.5, day=11))]
@@ -92,9 +96,75 @@ class PlanUpsertTest(unittest.TestCase):
 
     def test_row_cells(self):
         row = order_to_row(order("order-a", "msg-a"))
-        self.assertEqual(row[:7], ["2026-01-10 13:15:00", "Café Prueba (Centro)", 100.0, "MXN", "order-a", "msg-a", "Completed"])
-        self.assertTrue(all(cell == "" for cell in row[7:-1]))
-        self.assertEqual(row[-1], "'2026-01-10T21:30:00+00:00")
+        self.assertEqual(row[:7], ["2026-01-10 13:15:00", "Café Prueba (Centro)", 100.0, "MXN", "order-a", "'msg-a", "Completed"])
+        self.assertTrue(all(cell == "" for cell in row[7:-2]))
+        self.assertEqual(row[-2], "'2026-01-10T21:30:00+00:00")
+        self.assertEqual(row[-1], "")  # no replaced emails
+
+
+class FakeSheet:
+    """Applies upsert plans the way Sheets would, to replay several runs."""
+
+    def __init__(self):
+        self.rows = [HEADER]
+
+    def run(self, inbox: list[Order]) -> list[str]:
+        """One tool run over the inbox; returns the message IDs it had to fetch."""
+        skip = known_message_ids(self.rows)
+        fetched = [o for o in inbox if o.message_id not in skip]
+        plan = plan_upsert(group_by_order_id(fetched), self.rows)
+        for row in plan.appends:
+            self.rows.append(as_read_back(row))
+        for n, row in plan.updates:
+            self.rows[n - 1] = as_read_back(row)
+        for n, cell in plan.id_updates:
+            row = self.rows[n - 1]
+            row += [""] * (COL_REPLACED_IDS + 1 - len(row))
+            row[COL_REPLACED_IDS] = as_read_back([cell])[0]
+        return sorted(o.message_id for o in fetched)
+
+
+class MultipleEmailsPerOrderTest(unittest.TestCase):
+    """Order completed (E1), then updated twice (E2, E3)."""
+
+    def emails(self):
+        return [
+            order("order-a", "E1", amount=200.0, day=10),
+            order("order-a", "E2", amount=150.0, day=11),
+            order("order-a", "E3", amount=120.0, day=12),
+        ]
+
+    def test_all_emails_before_first_run(self):
+        sheet = FakeSheet()
+        self.assertEqual(sheet.run(self.emails()), ["E1", "E2", "E3"])
+        self.assertEqual(sheet.run(self.emails()), [])   # superseded E1, E2 not refetched
+        self.assertEqual(len(sheet.rows), 2)
+        self.assertEqual((sheet.rows[1][2], sheet.rows[1][5]), ("120.0", "E3"))
+
+    def test_emails_arrive_between_runs(self):
+        sheet = FakeSheet()
+        e1, e2, e3 = self.emails()
+        self.assertEqual(sheet.run([e1]), ["E1"])
+        self.assertEqual(sheet.run([e1, e2]), ["E2"])
+        self.assertEqual(sheet.run([e1, e2, e3]), ["E3"])
+        self.assertEqual(sheet.run([e1, e2, e3]), [])
+        self.assertEqual((sheet.rows[1][2], sheet.rows[1][5]), ("120.0", "E3"))
+        self.assertEqual(sheet.rows[1][COL_REPLACED_IDS], "E1,E2")
+
+    def test_late_older_email_is_recorded_and_not_refetched(self):
+        sheet = FakeSheet()
+        e1, e2, e3 = self.emails()
+        sheet.run([e1, e3])                               # E2 missing (e.g. fetch failed)
+        self.assertEqual(sheet.run([e1, e2, e3]), ["E2"])  # E2 shows up, older than E3
+        self.assertEqual(sheet.rows[1][5], "E3")           # row unchanged
+        self.assertEqual(sheet.run([e1, e2, e3]), [])      # and E2 is now recorded
+
+    def test_rows_from_before_replaced_ids_column(self):
+        e1, e2, e3 = self.emails()
+        sheet = FakeSheet()
+        sheet.rows.append(recorded(e3)[:COL_REPLACED_IDS])  # legacy row: no replaced-IDs cell
+        self.assertEqual(sheet.run([e1, e2, e3]), ["E1", "E2"])
+        self.assertEqual(sheet.run([e1, e2, e3]), [])
 
 
 class UpsertRequestCountTest(unittest.TestCase):
@@ -121,7 +191,7 @@ class UpsertRequestCountTest(unittest.TestCase):
         self.assertEqual(len(batch_calls), 1)
         data = batch_calls[0].kwargs["body"]["data"]
         self.assertEqual(len(data), 1)
-        self.assertTrue(data[0]["range"].endswith("!A2:R2"))
+        self.assertTrue(data[0]["range"].endswith("!A2:S2"))
         api.values().update.assert_not_called()
 
     def test_nothing_new_makes_no_writes(self):

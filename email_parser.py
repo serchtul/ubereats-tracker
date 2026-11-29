@@ -335,5 +335,6 @@ def group_by_order_id(orders: list[Order]) -> list[Order]:
                 if older is not winner:
                     breakdown = breakdown.filled_from(older.breakdown)
             winner = replace(winner, breakdown=breakdown)
-        result.append(winner)
+        replaced = frozenset(o.message_id for o in group if o is not winner)
+        result.append(replace(winner, replaced_message_ids=winner.replaced_message_ids | replaced))
     return result

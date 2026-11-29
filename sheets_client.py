@@ -21,11 +21,13 @@ from config import (
     COL_SAVINGS,
     BREAKDOWN_COLUMNS,
     COL_EMAIL_RECEIVED,
+    COL_REPLACED_IDS,
 )
 
 logger = logging.getLogger(__name__)
 
 _LAST_COL = chr(ord("A") + len(TRANSACTION_HEADERS) - 1)  # e.g. "Q"
+_REPLACED_IDS_COL = chr(ord("A") + COL_REPLACED_IDS)
 _SUMMARY_LAST_COL = chr(ord("A") + len(SUMMARY_HEADERS) - 1)
 
 
@@ -108,16 +110,17 @@ class SheetsClient:
                 body={"values": plan.appends},
             ).execute()
 
-        if plan.updates:
+        data = [
+            {"range": f"'{SHEET_TRANSACTIONS}'!A{n}:{_LAST_COL}{n}", "values": [row]}
+            for n, row in plan.updates
+        ] + [
+            {"range": f"'{SHEET_TRANSACTIONS}'!{_REPLACED_IDS_COL}{n}", "values": [[cell]]}
+            for n, cell in plan.id_updates
+        ]
+        if data:
             self._sheets_api.values().batchUpdate(
                 spreadsheetId=self.spreadsheet_id,
-                body={
-                    "valueInputOption": "USER_ENTERED",
-                    "data": [
-                        {"range": f"'{SHEET_TRANSACTIONS}'!A{n}:{_LAST_COL}{n}", "values": [row]}
-                        for n, row in plan.updates
-                    ],
-                },
+                body={"valueInputOption": "USER_ENTERED", "data": data},
             ).execute()
 
         return len(plan.appends), len(plan.updates), plan.skipped
@@ -161,15 +164,29 @@ def order_to_row(order: Order) -> list:
         order.amount,
         order.currency,
         order.order_id,
-        order.message_id,
+        _text(order.message_id),
         order.status,
     ] + [
         "" if (value := getattr(order.breakdown, name)) is None else value
         for _, name in BREAKDOWN_COLUMNS
     ] + [
-        # Leading apostrophe keeps Sheets from turning it into a date, so it reads back verbatim.
-        "'" + _utc(order.email_date).isoformat(timespec="seconds"),
+        _text(_utc(order.email_date).isoformat(timespec="seconds")),
+        _ids_cell(order.replaced_message_ids),
     ]
+
+
+def _text(value: str) -> str:
+    """Leading apostrophe makes Sheets store the value as text (not a number or
+    date), so it reads back verbatim. Matters for all-digit Gmail message IDs."""
+    return "'" + value
+
+
+def _ids_cell(ids) -> str:
+    return _text(",".join(sorted(ids))) if ids else ""
+
+
+def _row_replaced_ids(row: list) -> set[str]:
+    return {i for i in _cell(row, COL_REPLACED_IDS).lstrip("'").split(",") if i}
 
 
 def _utc(dt: datetime) -> datetime:
@@ -199,14 +216,22 @@ def _row_breakdown(row: list) -> Breakdown:
 
 
 def known_message_ids(rows: list[list]) -> set[str]:
-    """Gmail message IDs already recorded (row 0 is the header)."""
-    return {row[COL_MESSAGE_ID] for row in rows[1:] if _cell(row, COL_MESSAGE_ID)}
+    """Gmail message IDs already accounted for: each row's email plus the ones it
+    replaced (row 0 is the header)."""
+    ids: set[str] = set()
+    for row in rows[1:]:
+        if _cell(row, COL_MESSAGE_ID):
+            ids.add(row[COL_MESSAGE_ID].lstrip("'"))
+        ids |= _row_replaced_ids(row)
+    return ids
 
 
 @dataclass
 class UpsertPlan:
     appends: list[list] = field(default_factory=list)              # rows to add at the bottom
     updates: list[tuple[int, list]] = field(default_factory=list)  # (1-based sheet row, row)
+    # Rows that keep their values but must record more replaced message IDs
+    id_updates: list[tuple[int, str]] = field(default_factory=list)  # (1-based sheet row, cell)
     skipped: int = 0
 
 
@@ -227,24 +252,35 @@ def plan_upsert(orders: list[Order], rows: list[list]) -> UpsertPlan:
 
     plan = UpsertPlan()
     for order in orders:
+        i = index_by_order_id.get(order.order_id)
+        email_ids = {order.message_id} | set(order.replaced_message_ids)
+
         if order.message_id in recorded_messages:
             plan.skipped += 1
+            if i is not None and email_ids - recorded_messages:
+                row = rows[i]
+                plan.id_updates.append((i + 1, _ids_cell(_row_replaced_ids(row) | (email_ids - {_cell(row, COL_MESSAGE_ID).lstrip("'")}))))
             continue
 
-        i = index_by_order_id.get(order.order_id)
         if i is None:
             plan.appends.append(order_to_row(order))
             continue
 
         row = rows[i]
+        row_message_id = _cell(row, COL_MESSAGE_ID).lstrip("'")
+        row_replaced = _row_replaced_ids(row)
         if order.status != STATUS_CANCELED:
             row_received = _row_email_received(row)
             older = row_received is not None and _utc(order.email_date) <= row_received
             if _cell(row, COL_STATUS) == STATUS_CANCELED or older:
+                # Row stays as is, but remember these emails so they aren't fetched again.
                 plan.skipped += 1
+                plan.id_updates.append((i + 1, _ids_cell(row_replaced | email_ids)))
                 continue
             # Keep details the recorded email had and this one lacks (e.g. savings).
             order = replace(order, breakdown=order.breakdown.filled_from(_row_breakdown(row)))
+        replaced = (row_replaced | set(order.replaced_message_ids) | {row_message_id}) - {order.message_id, ""}
+        order = replace(order, replaced_message_ids=frozenset(replaced))
         plan.updates.append((i + 1, order_to_row(order)))
     return plan
 

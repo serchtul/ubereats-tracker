@@ -17,6 +17,8 @@ class Order:
     message_id: str
     status: str = STATUS_COMPLETED
     breakdown: "Breakdown" = field(default_factory=lambda: Breakdown())
+    # Other emails for this order that this one superseded (older receipts/updates)
+    replaced_message_ids: frozenset[str] = frozenset()
 
 
 @dataclass

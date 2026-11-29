@@ -44,10 +44,13 @@ BREAKDOWN_COLUMNS = [
 
 TRANSACTION_HEADERS = [
     "Date", "Restaurant", "Amount", "Currency", "Order ID", "Gmail Message ID", "Status",
-] + [header for header, _ in BREAKDOWN_COLUMNS] + ["Email Received"]
+] + [header for header, _ in BREAKDOWN_COLUMNS] + ["Email Received", "Replaced Message IDs"]
 # When the winning email arrived (UTC). Lets later runs tell whether a newly
 # fetched email is newer than the one already recorded for that order.
-COL_EMAIL_RECEIVED = len(TRANSACTION_HEADERS) - 1
+COL_EMAIL_RECEIVED = len(TRANSACTION_HEADERS) - 2
+# Other emails for the same order that the row's email superseded (comma-separated),
+# so they are not fetched again on every run.
+COL_REPLACED_IDS = len(TRANSACTION_HEADERS) - 1
 SUMMARY_HEADERS = ["Year", "Month", "Currency", "Total Amount", "Order Count", "Total Savings"]
 
 DEFAULT_CURRENCY = "MXN"
